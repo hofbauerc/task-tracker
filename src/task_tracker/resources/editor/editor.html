@@ -30,7 +30,10 @@
     border: 1px dashed var(--border); padding: 6px 10px; border-radius: 4px; display: inline-block;
   }
   .cm-wikilink { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
-  .cm-wikilink.cm-unresolved { color: var(--unresolved); text-decoration-style: dashed; }
+  .cm-wikilink * { color: var(--link) !important; }
+  .cm-wikilink.cm-unresolved, .cm-wikilink.cm-unresolved * {
+    color: var(--unresolved) !important; text-decoration-style: dashed;
+  }
   .cm-task { cursor: pointer; font-family: var(--mono); color: var(--accent); }
   .cm-task-done { color: var(--muted); }
   .cm-date-heading {

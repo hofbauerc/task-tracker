@@ -1,0 +1,193 @@
+from datetime import date, datetime
+
+import pytest
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QMessageBox
+
+from task_tracker import main_window as mw
+from task_tracker.main_window import DAILY, NOTES, TASKS, MainWindow
+from task_tracker.vault import Kind, Vault, parse_front_matter
+
+TODAY = date(2026, 11, 13)
+
+
+def run_js(qtbot, editor, script):
+    result = {}
+    editor.page().runJavaScript(script, 0, lambda r: result.setdefault("v", r))
+    qtbot.waitUntil(lambda: "v" in result, timeout=5000)
+    return result["v"]
+
+
+@pytest.fixture
+def window(qtbot, tmp_path, monkeypatch):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    vault_dir = tmp_path / "vault"
+    vault_dir.mkdir()
+    w = MainWindow(Vault(vault_dir), settings)
+    w.today = lambda: TODAY
+    w.task_list.today_fn = lambda: TODAY
+    qtbot.addWidget(w)
+    w.show()
+    w.activateWindow()
+    qtbot.waitActive(w)
+    qtbot.waitUntil(lambda: w.editor.is_ready, timeout=20000)
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+    )
+    yield w
+    w._close_ready = True
+
+
+def test_vault_structure_created(window):
+    for d in ("tasks", "daily", "notes", "attachments"):
+        assert (window.vault.root / d).is_dir()
+
+
+def test_new_task_title_rename_and_body_save(qtbot, window):
+    item = window.new_item(Kind.TASK)
+    assert window.rail.currentRow() == TASKS
+    assert window.detail.title.hasFocus()
+    assert item.path.name == "new-task.md"
+
+    qtbot.keyClicks(window.detail.title, "Fix calibration export")
+    window.detail.title.editingFinished.emit()
+    qtbot.waitUntil(lambda: item.path.name == "fix-calibration-export.md", timeout=3000)
+    assert window.task_list.visible_titles() == ["Fix calibration export"]
+
+    run_js(qtbot, window.editor, "window.editorApi.replaceText('## 2026-11-13\\nhello', 99); 1")
+    qtbot.waitUntil(lambda: "hello" in item.path.read_text(), timeout=4000)
+
+
+def test_status_and_deadline_save_immediately(qtbot, window):
+    item = window.new_item(Kind.TASK, "Write report")
+    window.detail.has_deadline.setChecked(True)
+    window.detail.deadline.setDate(date(2026, 11, 12))
+    meta, _ = parse_front_matter(item.path.read_text())
+    assert meta["deadline"] == date(2026, 11, 12)
+    assert window.rail.item(TASKS).data(mw.BADGE_ROLE) == 1  # overdue
+
+    window.detail.status.setCurrentIndex(3)
+    window.detail.status.activated.emit(3)
+    meta, _ = parse_front_matter(item.path.read_text())
+    assert meta["status"] == "done" and "completed" in meta
+    assert window.rail.item(TASKS).data(mw.BADGE_ROLE) == 0
+
+
+def test_add_update_inserts_today_heading(qtbot, window):
+    item = window.new_item(Kind.TASK, "T")
+    item.body = "## 2026-11-10\nold\n"
+    window.vault.save(item)
+    window.current = None
+    window.open_item(item)
+    window.add_update()
+    qtbot.waitUntil(lambda: "## 2026-11-13" in item.body, timeout=4000)
+    assert item.body.startswith("## 2026-11-10\nold\n\n## 2026-11-13\n")
+
+
+def test_wikilinks_backlinks_and_follow(qtbot, window):
+    task = window.new_item(Kind.TASK, "Fix export")
+    note = window.new_item(Kind.DAILY, "Standup")
+    assert window.rail.currentRow() == DAILY
+    run_js(
+        qtbot, window.editor, "window.editorApi.replaceText('Discussed [[Fix export]] today', 0); 1"
+    )
+    qtbot.waitUntil(lambda: "[[Fix export]]" in note.body, timeout=3000)
+    window.save_dirty()
+
+    window.editor.linkActivated.emit("fix export")
+    assert window.current is task
+    assert window.detail.backlinks.count() == 1
+    assert "Standup" in window.detail.backlinks.item(0).text()
+
+    window.go_back()
+    assert window.current is note
+    window.go_forward()
+    assert window.current is task
+
+
+def test_title_rename_updates_links(qtbot, window):
+    task = window.new_item(Kind.TASK, "Old name")
+    note = window.new_item(Kind.PAGE, "Page")
+    note.body = "see [[Old name]]\n"
+    window.vault.save(note)
+    window.open_item(task)
+    window.detail.title.setFocus()
+    window.detail.title.selectAll()
+    qtbot.keyClicks(window.detail.title, "New name")
+    window.detail.title.editingFinished.emit()
+    assert note.body == "see [[New name]]\n"
+    assert "[[New name]]" in note.path.read_text()
+
+
+def test_delete_moves_to_trash(qtbot, window):
+    item = window.new_item(Kind.PAGE, "Scratch")
+    window.delete_item(item)
+    assert window.current is None
+    assert (window.vault.root / ".trash/notes/scratch.md").exists()
+    assert window.notes_list.list.count() == 0
+
+
+def test_external_file_is_picked_up(qtbot, window):
+    path = window.vault.root / "notes" / "external.md"
+    path.write_text("---\ntitle: From outside\n---\nhi\n")
+    qtbot.waitUntil(lambda: window.vault.resolve("From outside") is not None, timeout=5000)
+    assert window.notes_list.list.count() == 1
+
+
+def test_external_edit_reloads_open_item(qtbot, window):
+    item = window.new_item(Kind.PAGE, "Live")
+    window.editor.focus_editor()
+    item.path.write_text("---\ntitle: Live\n---\nchanged outside\n")
+    qtbot.waitUntil(lambda: item.body == "changed outside\n", timeout=5000)
+    qtbot.waitUntil(
+        lambda: run_js(qtbot, window.editor, "window.editorApi.getText()") == "changed outside\n",
+        timeout=5000,
+    )
+
+
+def test_daily_list_groups_by_day(qtbot, window):
+    v = window.vault
+    v.create(Kind.DAILY, "Standup", now=datetime(2026, 11, 13, 9, 0))
+    v.create(Kind.DAILY, "Sync", now=datetime(2026, 11, 13, 14, 0))
+    v.create(Kind.DAILY, "Ideas", now=datetime(2026, 11, 12, 10, 0))
+    window.refresh_views()
+    tree = window.daily_list.tree
+    assert tree.topLevelItem(0).text(0) == "Fri 2026-11-13"
+    assert [tree.topLevelItem(0).child(i).text(0) for i in range(2)] == [
+        "09:00   Standup",
+        "14:00   Sync",
+    ]
+
+
+def test_search_opens_hit(qtbot, window):
+    item = window.new_item(Kind.PAGE, "Commands")
+    item.body = "line one\nuse rsync -avz for copies\n"
+    window.vault.save(item)
+    window.current = None
+    window.set_section(mw.SEARCH)
+    window.search_view.query.setText("rsync")
+    window.search_view.run()
+    assert window.search_view.results.count() == 1
+    window.search_view._open(window.search_view.results.item(0))
+    assert window.current is item
+    assert window.rail.currentRow() == mw.SEARCH
+
+
+def test_shortcut_works_while_editor_focused(qtbot, window):
+    window.new_item(Kind.PAGE, "Focus test")
+    window.editor.focus_editor()
+    qtbot.wait(200)
+    focus = window.focusWidget() or window
+    qtbot.keyClick(focus, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier)
+    assert window.current.kind is Kind.TASK
+    assert window.rail.currentRow() == TASKS
+
+
+def test_notes_pinned_first(qtbot, window):
+    a = window.new_item(Kind.PAGE, "Alpha")
+    window.new_item(Kind.PAGE, "Beta")
+    a.meta["pinned"] = True
+    window.vault.save(a)
+    window.refresh_views()
+    assert window.notes_list.list.item(0).text() == "📌 Alpha"
+    assert window.rail.currentRow() == NOTES
