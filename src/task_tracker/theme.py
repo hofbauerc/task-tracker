@@ -260,6 +260,11 @@ QSplitter::handle:horizontal {{ width: 1px; }}
     background: {t.hover}; border-radius: 9px; padding: 2px 9px;
 }}
 
+/* ---------- quick add ---------- */
+#QuickAdd {{ background: {t.base}; }}
+#QuickAddInput {{ font-size: 13pt; padding: 9px 12px; border-radius: 10px; }}
+#QuickAddPreview {{ padding: 2px 2px; }}
+
 /* ---------- toast ---------- */
 #Toast {{
     background: {t.text}; border-radius: 10px;

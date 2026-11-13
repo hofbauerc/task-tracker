@@ -22,6 +22,7 @@ from . import __version__, theme
 from .detail import DetailPane
 from .icons import app_icon
 from .lists import DailyList, NotesList, SearchView, TaskList
+from .quickadd import ParsedTask, QuickAddDialog
 from .rail import ProjectInfo, Rail
 from .switcher import QuickSwitcher
 from .tasks import add_update_section, is_overdue, overdue_count
@@ -142,6 +143,7 @@ class MainWindow(QMainWindow):
 
         f = mb.addMenu("&File")
         act(f, "New &task", lambda: self.new_item(Kind.TASK), "Ctrl+T")
+        act(f, "&Quick add task…", self.quick_add, "Ctrl+Space")
         act(f, "New &daily note", lambda: self.new_item(Kind.DAILY), "Ctrl+Shift+D")
         act(f, "New &note", lambda: self.new_item(Kind.PAGE), "Ctrl+Shift+N")
         act(f, "New item in current section", self.new_in_section, "Ctrl+N")
@@ -431,6 +433,31 @@ class MainWindow(QMainWindow):
         if self.task_list.scope == name:
             self.rail.select(TASKS, None)
         self.refresh_views()
+
+    def quick_add(self) -> None:
+        scope = self.task_list.scope if self.rail.currentRow() == TASKS else None
+        dlg = QuickAddDialog(self.vault.projects(), self.today(), scope or None, self)
+        dlg.submitted.connect(self.add_parsed_task)
+        self._quick_add_dialog = dlg  # keep a reference (tests, tray)
+        dlg.exec()
+
+    def add_parsed_task(self, p: ParsedTask, open_after: bool = False) -> Item:
+        meta = {}
+        if p.project:
+            meta["project"] = self.vault.create_project(p.project) if p.new_project else p.project
+        if p.deadline:
+            meta["deadline"] = p.deadline
+        item = self.vault.create(Kind.TASK, p.title, **meta)
+        self.refresh_views()
+        self._reset_watches()
+        if open_after:
+            self.open_item(item, focus=True)
+        else:
+            where = meta.get("project") or "Inbox"
+            self.toast.show_message(
+                f"Added “{item.title}” to {where}", "Open", lambda: self.open_item(item)
+            )
+        return item
 
     def move_tasks(self, paths: list[str], project: str, undo: bool = True) -> None:
         """Move tasks to `project` ("" = Inbox), e.g. after a drag onto the sidebar."""

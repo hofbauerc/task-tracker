@@ -395,3 +395,23 @@ def test_drag_task_onto_project(qtbot, window):
         )
     )
     assert task.project == ""
+
+
+def test_quick_add_creates_task(qtbot, window):
+    from task_tracker.quickadd import QuickAddDialog
+
+    window.vault.create_project("Calibration")
+    window.refresh_views()
+    dlg = QuickAddDialog(window.vault.projects(), TODAY, None, window)
+    dlg.submitted.connect(window.add_parsed_task)
+    qtbot.keyClicks(dlg.input, "Order mount #calibration !20.11.")
+    assert "Calibration" in dlg.preview.text() and "2026-11-20" in dlg.preview.text()
+    qtbot.keyClick(dlg.input, Qt.Key.Key_Return)
+    task = window.vault.resolve("Order mount")
+    assert task.project == "Calibration" and task.deadline == date(2026, 11, 20)
+    assert dlg.input.text() == ""  # stays open for the next one
+    qtbot.keyClicks(dlg.input, "Thesis outline #Thesis")
+    qtbot.keyClick(dlg.input, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    t2 = window.vault.resolve("Thesis outline")
+    assert t2.project == "Thesis" and "Thesis" in window.vault.project_files
+    assert window.current is t2
