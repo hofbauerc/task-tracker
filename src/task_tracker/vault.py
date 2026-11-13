@@ -20,6 +20,7 @@ import yaml
 TASKS_DIR = "tasks"
 DAILY_DIR = "daily"
 NOTES_DIR = "notes"
+PROJECTS_DIR = "projects"
 ATTACHMENTS_DIR = "attachments"
 TRASH_DIR = ".trash"
 
@@ -172,6 +173,7 @@ class Vault:
     def __init__(self, root: str | os.PathLike):
         self.root = Path(root).expanduser().resolve()
         self.items: dict[Path, Item] = {}
+        self.project_files: dict[str, Path] = {}  # project name -> projects/<slug>.md
 
     # ---------------------------------------------------------------- setup / scan
     @staticmethod
@@ -180,7 +182,7 @@ class Vault:
         return any((p / d).is_dir() for d in (TASKS_DIR, DAILY_DIR, NOTES_DIR))
 
     def ensure_structure(self) -> None:
-        for d in (TASKS_DIR, DAILY_DIR, NOTES_DIR, ATTACHMENTS_DIR):
+        for d in (TASKS_DIR, DAILY_DIR, NOTES_DIR, PROJECTS_DIR, ATTACHMENTS_DIR):
             (self.root / d).mkdir(parents=True, exist_ok=True)
 
     def kind_for_path(self, path: Path) -> Kind | None:
@@ -207,6 +209,19 @@ class Vault:
                 continue
             for path in base.rglob("*.md"):
                 self.load_file(path)
+        self.scan_projects()
+
+    def scan_projects(self) -> None:
+        """Projects are plain containers: projects/<slug>.md holds just the name."""
+        self.project_files.clear()
+        base = self.root / PROJECTS_DIR
+        if not base.is_dir():
+            return
+        for path in sorted(base.glob("*.md")):
+            meta, _ = parse_front_matter(path.read_text(encoding="utf-8", errors="replace"))
+            name = str(meta.get("title") or path.stem).strip()
+            if name:
+                self.project_files.setdefault(name, path.resolve())
 
     def load_file(self, path: Path) -> Item | None:
         """(Re)load one file into the index. Returns None if it is not a vault item."""
@@ -235,7 +250,67 @@ class Vault:
         return list(self.items.values())
 
     def projects(self) -> list[str]:
-        return sorted({i.project for i in self.of_kind(Kind.TASK) if i.project}, key=str.lower)
+        """All project names: those with a project file plus any used by a task."""
+        names = set(self.project_files) | {i.project for i in self.of_kind(Kind.TASK) if i.project}
+        return sorted(names, key=str.lower)
+
+    def tasks_in(self, project: str | None) -> list[Item]:
+        """Tasks of a project; "" = Inbox (no project); None = all tasks."""
+        tasks = self.of_kind(Kind.TASK)
+        if project is None:
+            return tasks
+        return [t for t in tasks if t.project == project]
+
+    # ---------------------------------------------------------------- projects
+    def create_project(self, name: str) -> str:
+        name = name.strip()
+        if not name:
+            raise ValueError("project name is empty")
+        for existing in self.project_files:
+            if existing.lower() == name.lower():
+                return existing
+        # keep the spelling already used by tasks, if any
+        name = next((p for p in self.projects() if p.lower() == name.lower()), name)
+        path = self._unique(self.root / PROJECTS_DIR / f"{slugify(name)}.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(dump_front_matter({"title": name}, ""), encoding="utf-8")
+        self.project_files[name] = path.resolve()
+        return name
+
+    def rename_project(self, old: str, new: str) -> int:
+        """Rename a project; moves its tasks along. Returns the number of tasks changed."""
+        new = new.strip()
+        if not new:
+            raise ValueError("project name is empty")
+        merge_into = next(
+            (p for p in self.project_files if p.lower() == new.lower() and p != old), None
+        )
+        new = merge_into or new
+        changed = 0
+        for task in self.tasks_in(old):
+            task.meta["project"] = new
+            self._write(task)
+            changed += 1
+        path = self.project_files.pop(old, None)
+        if path is not None and path.exists():
+            path.unlink()
+        if merge_into is None:
+            self.create_project(new)
+        return changed
+
+    def delete_project(self, name: str) -> int:
+        """Delete a project; its tasks move to the Inbox. Returns the number of tasks moved."""
+        moved = 0
+        for task in self.tasks_in(name):
+            task.meta.pop("project", None)
+            self._write(task)
+            moved += 1
+        path = self.project_files.pop(name, None)
+        if path is not None and path.exists():
+            dest = self._unique(self.root / TRASH_DIR / PROJECTS_DIR / path.name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), dest)
+        return moved
 
     def resolve(self, title: str) -> Item | None:
         """Find an item by title (case-insensitive). Tasks win over pages over daily."""

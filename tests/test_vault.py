@@ -220,3 +220,52 @@ def test_quick_switch_order(vault):
     vault.create(Kind.PAGE, "Calendar ideas", now=NOW)
     res = quick_switch(vault.all_items(), "calib")
     assert res[0].title == "Fix calibration export"
+
+
+# ------------------------------------------------------------------ projects
+
+
+def test_projects_create_list_and_scope(vault):
+    assert vault.create_project("Calibration") == "Calibration"
+    assert vault.create_project("calibration") == "Calibration"  # no duplicates
+    assert (vault.root / "projects/calibration.md").exists()
+    a = vault.create(Kind.TASK, "A", now=NOW, project="Calibration")
+    b = vault.create(Kind.TASK, "B", now=NOW, project="Admin")  # project without a file
+    c = vault.create(Kind.TASK, "C", now=NOW)
+    assert vault.projects() == ["Admin", "Calibration"]
+    assert vault.tasks_in("Calibration") == [a]
+    assert vault.tasks_in("") == [c]
+    assert set(vault.tasks_in(None)) == {a, b, c}
+
+    v2 = Vault(vault.root)
+    v2.scan()
+    assert v2.projects() == ["Admin", "Calibration"]
+
+
+def test_rename_project_moves_tasks(vault):
+    vault.create_project("Calib")
+    t = vault.create(Kind.TASK, "A", now=NOW, project="Calib")
+    assert vault.rename_project("Calib", "Calibration") == 1
+    assert t.project == "Calibration"
+    assert "project: Calibration" in t.path.read_text()
+    assert vault.projects() == ["Calibration"]
+    assert not (vault.root / "projects/calib.md").exists()
+    assert (vault.root / "projects/calibration.md").exists()
+
+
+def test_rename_project_merge(vault):
+    vault.create_project("A")
+    vault.create_project("B")
+    vault.create(Kind.TASK, "t", now=NOW, project="A")
+    vault.rename_project("A", "b")
+    assert vault.projects() == ["B"]
+    assert len(list((vault.root / "projects").glob("*.md"))) == 1
+
+
+def test_delete_project_moves_tasks_to_inbox(vault):
+    vault.create_project("Old")
+    t = vault.create(Kind.TASK, "A", now=NOW, project="Old")
+    assert vault.delete_project("Old") == 1
+    assert t.project == "" and "project:" not in t.path.read_text()
+    assert vault.projects() == []
+    assert (vault.root / ".trash/projects/old.md").exists()
