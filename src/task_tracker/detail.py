@@ -1,34 +1,115 @@
-"""Right pane: metadata strip + Markdown editor + 'Mentioned in' backlinks."""
+"""Right pane: header + metadata chips + Markdown editor + 'Mentioned in' backlinks."""
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
-from PySide6.QtCore import QDate, QDateTime, Qt, QTime, Signal
+from PySide6.QtCore import QDate, QDateTime, QSize, Qt, QTime, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QCalendarWidget,
     QComboBox,
-    QDateEdit,
     QDateTimeEdit,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
+from . import theme
 from .editor_widget import EditorWidget
-from .icons import status_icon
+from .icons import icon, status_icon
 from .lists import ITEM_ROLE, KIND_NAMES
 from .vault import STATUSES, Item, Kind, format_datetime
 
 STATUS_LABELS = {"todo": "Todo", "in-progress": "In progress", "waiting": "Waiting", "done": "Done"}
+
+
+def _repolish(w: QWidget) -> None:
+    w.style().unpolish(w)
+    w.style().polish(w)
+
+
+class DeadlineButton(QToolButton):
+    """Chip showing the deadline; click opens a calendar with quick picks."""
+
+    dateChanged = Signal(object)  # date | None
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ChipButton")
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(14, 14))
+        self.today_fn = date.today
+        self._date: date | None = None
+
+        menu = QMenu(self)
+        for label, fn in (
+            ("Today", lambda t: t),
+            ("Tomorrow", lambda t: t + timedelta(days=1)),
+            ("Friday", lambda t: t + timedelta(days=(4 - t.weekday()) % 7)),
+            ("Next Monday", lambda t: t + timedelta(days=7 - t.weekday())),
+        ):
+            menu.addAction(label).triggered.connect(
+                lambda _=False, f=fn: self.set_date(f(self.today_fn()), emit=True)
+            )
+        menu.addSeparator()
+        self.calendar = QCalendarWidget()
+        self.calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        self.calendar.setGridVisible(False)
+        self.calendar.setMinimumSize(280, 220)
+        self.calendar.clicked.connect(self._picked)
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(self.calendar)
+        menu.addAction(wa)
+        menu.addSeparator()
+        self.clear_action = menu.addAction("Clear deadline")
+        self.clear_action.triggered.connect(lambda: self.set_date(None, emit=True))
+        self.setMenu(menu)
+        self._update()
+
+    def _picked(self, qd: QDate) -> None:
+        self.menu().close()
+        self.set_date(qd.toPython(), emit=True)
+
+    def date(self) -> date | None:
+        return self._date
+
+    def set_date(self, d: date | None, emit: bool = False) -> None:
+        self._date = d
+        self._update()
+        if emit:
+            self.dateChanged.emit(d)
+
+    def _update(self) -> None:
+        t = theme.current()
+        d = self._date
+        today = self.today_fn()
+        overdue = d is not None and d < today
+        if d is None:
+            self.setText("Set deadline")
+        elif d == today:
+            self.setText("Due today")
+        else:
+            self.setText(f"Due {d:%a %Y-%m-%d}")
+        self.setProperty("active", d is not None and not overdue)
+        self.setProperty("danger", overdue)
+        color = t.danger if overdue else (t.accent_text if d else t.muted)
+        self.setIcon(icon("calendar", color, 14))
+        self.clear_action.setEnabled(d is not None)
+        if d:
+            self.calendar.setSelectedDate(QDate(d.year, d.month, d.day))
+        _repolish(self)
 
 
 class DetailPane(QStackedWidget):
@@ -44,108 +125,142 @@ class DetailPane(QStackedWidget):
         self._title_before_edit = ""
 
         # ---- empty state
-        empty = QLabel(
-            "Select an item, or create one:\n\n"
-            "Ctrl+T  new task\nCtrl+Shift+D  new daily note\nCtrl+N  new item in current section\n"
-            "Ctrl+P  quick switcher\nCtrl+Shift+F  search"
+        empty = QWidget()
+        empty.setObjectName("EmptyState")
+        empty.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        e_lay = QVBoxLayout(empty)
+        e_lay.addStretch(1)
+        e_title = QLabel("Nothing selected")
+        e_title.setObjectName("EmptyTitle")
+        e_text = QLabel(
+            "<table cellspacing=6>"
+            "<tr><td align=right><b>Ctrl+T</b></td><td>New task</td></tr>"
+            "<tr><td align=right><b>Ctrl+Shift+D</b></td><td>New daily note</td></tr>"
+            "<tr><td align=right><b>Ctrl+Shift+N</b></td><td>New note</td></tr>"
+            "<tr><td align=right><b>Ctrl+P</b></td><td>Go to anything</td></tr>"
+            "<tr><td align=right><b>Ctrl+Shift+F</b></td><td>Search</td></tr>"
+            "</table>"
         )
-        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty.setStyleSheet("color: gray;")
+        e_text.setObjectName("EmptyText")
+        for w in (e_title, e_text):
+            w.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            e_lay.addWidget(w)
+        e_lay.addStretch(2)
         self.addWidget(empty)
 
         # ---- detail page
         page = QWidget()
+        page.setObjectName("DetailPage")
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.addWidget(page)
 
+        self.kind_label = QLabel()
+        self.kind_label.setObjectName("KindLabel")
+        self.add_update = QPushButton("Add update")
+        self.add_update.setObjectName("Primary")
+        self.add_update.setToolTip("Jump to today's ## date section (Ctrl+U)")
+        self.add_update.clicked.connect(self.addUpdateRequested)
+        self.pinned = QToolButton()
+        self.pinned.setCheckable(True)
+        self.pinned.setObjectName("IconButton")
+        self.pinned.setToolTip("Pin to top")
+        self.pinned.toggled.connect(self._on_pinned)
+        self.delete_btn = QToolButton()
+        self.delete_btn.setObjectName("DangerButton")
+        self.delete_btn.setToolTip("Move to trash")
+        self.delete_btn.clicked.connect(lambda: self.item and self.deleteRequested.emit(self.item))
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(self.kind_label)
+        top.addStretch(1)
+        top.addWidget(self.add_update)
+        top.addWidget(self.pinned)
+        top.addWidget(self.delete_btn)
+
         self.title = QLineEdit()
-        self.title.setPlaceholderText("Title")
-        f = self.title.font()
-        f.setPointSizeF(f.pointSizeF() * 1.5)
-        f.setBold(True)
-        self.title.setFont(f)
-        self.title.setFrame(False)
+        self.title.setObjectName("TitleEdit")
+        self.title.setPlaceholderText("Untitled")
         self.title.textEdited.connect(self._on_title)
         self.title.editingFinished.connect(self._on_title_finished)
         self.title.returnPressed.connect(lambda: self.editor.focus_editor())
 
-        # task fields
+        # task chips
         self.status = QComboBox()
+        self.status.setObjectName("Chip")
         for s in STATUSES:
             self.status.addItem(status_icon(s), STATUS_LABELS[s], s)
         self.status.activated.connect(self._on_status)
-        self.has_deadline = QCheckBox("Deadline")
-        self.deadline = QDateEdit()
-        self.deadline.setCalendarPopup(True)
-        self.deadline.setDisplayFormat("ddd yyyy-MM-dd")
-        self.deadline.calendarWidget().setFirstDayOfWeek(Qt.DayOfWeek.Monday)
-        self.has_deadline.toggled.connect(self._on_deadline)
+        self.deadline = DeadlineButton()
         self.deadline.dateChanged.connect(self._on_deadline)
         self.project = QComboBox()
+        self.project.setObjectName("Chip")
         self.project.setEditable(True)
-        self.project.setMinimumContentsLength(12)
-        self.project.lineEdit().setPlaceholderText("Project")
+        self.project.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.project.setMinimumContentsLength(10)
+        self.project.lineEdit().setPlaceholderText("Add project")
         self.project.currentTextChanged.connect(self._on_project)
-        self.add_update = QPushButton("+ Add update")
-        self.add_update.setToolTip("Jump to today's ## date section (Ctrl+U)")
-        self.add_update.clicked.connect(self.addUpdateRequested)
 
-        # daily fields
+        # daily chip
         self.created = QDateTimeEdit()
+        self.created.setObjectName("Chip")
         self.created.setCalendarPopup(True)
         self.created.setDisplayFormat("ddd yyyy-MM-dd  HH:mm")
         self.created.calendarWidget().setFirstDayOfWeek(Qt.DayOfWeek.Monday)
         self.created.dateTimeChanged.connect(self._on_created)
 
-        # page fields
-        self.pinned = QCheckBox("📌 Pinned")
-        self.pinned.toggled.connect(self._on_pinned)
-
-        self.kind_label = QLabel()
-        self.kind_label.setStyleSheet("color: gray;")
-        self.delete_btn = QToolButton()
-        self.delete_btn.setText("🗑")
-        self.delete_btn.setToolTip("Move to trash")
-        self.delete_btn.clicked.connect(lambda: self.item and self.deleteRequested.emit(self.item))
-
         meta = QHBoxLayout()
-        meta.setContentsMargins(0, 0, 0, 0)
-        for w in (
-            self.kind_label,
-            self.status,
-            self.has_deadline,
-            self.deadline,
-            self.project,
-            self.created,
-            self.pinned,
-        ):
+        meta.setSpacing(6)
+        for w in (self.status, self.deadline, self.project, self.created):
             meta.addWidget(w)
         meta.addStretch(1)
-        meta.addWidget(self.add_update)
-        meta.addWidget(self.delete_btn)
 
         self.editor = EditorWidget()
         self.editor.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         # backlinks
         self.backlinks_toggle = QToolButton()
+        self.backlinks_toggle.setObjectName("Disclosure")
         self.backlinks_toggle.setCheckable(True)
         self.backlinks_toggle.setChecked(True)
         self.backlinks_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.backlinks_toggle.setArrowType(Qt.ArrowType.DownArrow)
-        self.backlinks_toggle.setAutoRaise(True)
+        self.backlinks_toggle.setIconSize(QSize(14, 14))
         self.backlinks_toggle.toggled.connect(self._toggle_backlinks)
         self.backlinks = QListWidget()
+        self.backlinks.setObjectName("Backlinks")
         self.backlinks.itemActivated.connect(self._open_backlink)
         self.backlinks.itemClicked.connect(self._open_backlink)
 
+        header = QVBoxLayout()
+        header.setContentsMargins(28, 16, 20, 4)
+        header.setSpacing(8)
+        header.addLayout(top)
+        header.addWidget(self.title)
+        header.addLayout(meta)
+        footer = QVBoxLayout()
+        footer.setContentsMargins(20, 0, 20, 12)
+        footer.setSpacing(4)
+        footer.addWidget(self.backlinks_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        footer.addWidget(self.backlinks)
+
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(8, 6, 8, 6)
-        lay.setSpacing(4)
-        lay.addWidget(self.title)
-        lay.addLayout(meta)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addLayout(header)
         lay.addWidget(self.editor, 1)
-        lay.addWidget(self.backlinks_toggle)
-        lay.addWidget(self.backlinks)
+        lay.addLayout(footer)
+        self.apply_theme()
+
+    # ------------------------------------------------------------------ theme
+    def apply_theme(self) -> None:
+        t = theme.current()
+        self.add_update.setIcon(icon("plus-circle", "#ffffff", 16))
+        self.pinned.setIcon(icon("pin", t.accent if self.pinned.isChecked() else t.muted))
+        self.delete_btn.setIcon(icon("trash", t.muted))
+        self.backlinks_toggle.setIcon(icon("link", t.muted, 14))
+        for i, s in enumerate(STATUSES):
+            self.status.setItemIcon(i, status_icon(s))
+        self.deadline._update()
+        self.editor.set_theme(t.dark, theme.css_vars(t))
 
     # ------------------------------------------------------------------ display
     def show_empty(self) -> None:
@@ -161,31 +276,20 @@ class DetailPane(QStackedWidget):
         item = self.item
         if item is None:
             return
-        widgets = (
-            self.title,
-            self.status,
-            self.has_deadline,
-            self.deadline,
-            self.project,
-            self.created,
-            self.pinned,
-        )
+        widgets = (self.title, self.status, self.deadline, self.project, self.created, self.pinned)
         for w in widgets:
             w.blockSignals(True)
         if not self.title.hasFocus():
             self.title.setText(item.title)
         is_task, is_daily, is_page = (item.kind is k for k in (Kind.TASK, Kind.DAILY, Kind.PAGE))
-        for w in (self.status, self.has_deadline, self.deadline, self.project, self.add_update):
+        for w in (self.status, self.deadline, self.project, self.add_update):
             w.setVisible(is_task)
         self.created.setVisible(is_daily)
         self.pinned.setVisible(is_page)
-        self.kind_label.setText(KIND_NAMES[item.kind])
+        self.kind_label.setText(KIND_NAMES[item.kind].upper())
         if is_task:
             self.status.setCurrentIndex(STATUSES.index(item.status))
-            dl = item.deadline
-            self.has_deadline.setChecked(dl is not None)
-            self.deadline.setEnabled(dl is not None)
-            self.deadline.setDate(QDate(dl.year, dl.month, dl.day) if dl else QDate.currentDate())
+            self.deadline.set_date(item.deadline)
             if not self.project.hasFocus():
                 self.project.clear()
                 self.project.addItems(projects)
@@ -197,6 +301,7 @@ class DetailPane(QStackedWidget):
             )
         if is_page:
             self.pinned.setChecked(item.pinned)
+            self.pinned.setIcon(icon("pin", theme.current().accent if item.pinned else None))
         for w in widgets:
             w.blockSignals(False)
 
@@ -204,21 +309,19 @@ class DetailPane(QStackedWidget):
         self.backlinks.clear()
         for item, snippet in links:
             when = item.created.strftime("%Y-%m-%d")
-            row = QListWidgetItem(f"{item.title}  ·  {when}   —   {snippet}")
+            row = QListWidgetItem(f"{item.title}   ·   {when}   —   {snippet}")
             row.setData(ITEM_ROLE, item)
             row.setToolTip(snippet)
             self.backlinks.addItem(row)
-        rows = min(len(links), 5)
+        rows = min(len(links), 4)
         row_h = self.backlinks.sizeHintForRow(0) if links else 0
-        self.backlinks.setFixedHeight(rows * row_h + 2 * self.backlinks.frameWidth() + 2)
-        self.backlinks_toggle.setText(f"Mentioned in ({len(links)})")
-        self.backlinks_toggle.setVisible(True)
+        self.backlinks.setFixedHeight(rows * row_h + 2 * self.backlinks.frameWidth() + 8)
+        self.backlinks_toggle.setText(
+            f"MENTIONED IN  {len(links)}" if links else "NOT MENTIONED ANYWHERE YET"
+        )
         self.backlinks.setVisible(self.backlinks_toggle.isChecked() and bool(links))
 
     def _toggle_backlinks(self, on: bool) -> None:
-        self.backlinks_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow
-        )
         self.backlinks.setVisible(on and self.backlinks.count() > 0)
 
     def _open_backlink(self, row: QListWidgetItem) -> None:
@@ -260,12 +363,10 @@ class DetailPane(QStackedWidget):
             meta.pop("completed", None)
         self._changed()
 
-    def _on_deadline(self, *_):
+    def _on_deadline(self, d: date | None) -> None:
         if self.item is None:
             return
-        on = self.has_deadline.isChecked()
-        self.deadline.setEnabled(on)
-        self.item.meta["deadline"] = self.deadline.date().toPython() if on else None
+        self.item.meta["deadline"] = d
         self._changed()
 
     def _on_project(self, text: str) -> None:
@@ -285,4 +386,5 @@ class DetailPane(QStackedWidget):
         if self.item is None:
             return
         self.item.meta["pinned"] = True if on else None
+        self.pinned.setIcon(icon("pin", theme.current().accent if on else None))
         self._changed()

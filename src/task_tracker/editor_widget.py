@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QImage
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -140,8 +140,11 @@ class EditorWidget(QWebEngineView):
     def set_titles(self, titles: list[dict]) -> None:
         self._call("setTitles", titles)
 
-    def set_dark(self, dark: bool) -> None:
-        self._call("setTheme", dark)
+    def set_theme(self, dark: bool, css_vars: dict[str, str]) -> None:
+        """Apply the app theme (CSS custom properties from theme.css_vars)."""
+        if bg := css_vars.get("--base"):
+            self.page().setBackgroundColor(QColor(bg))  # no white flash while loading
+        self._call("setTheme", dark, css_vars)
 
     def select_range(self, offset: int, length: int = 0) -> None:
         self._call("selectRange", offset, length)

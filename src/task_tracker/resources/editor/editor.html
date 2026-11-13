@@ -4,48 +4,75 @@
 <meta charset="utf-8">
 <title>Editor</title>
 <style>
+  @font-face {
+    font-family: "Inter Variable";
+    src: url("../fonts/InterVariable.ttf") format("truetype");
+    font-weight: 100 900; font-style: normal;
+  }
+  @font-face {
+    font-family: "Inter Variable";
+    src: url("../fonts/InterVariable-Italic.ttf") format("truetype");
+    font-weight: 100 900; font-style: italic;
+  }
+  /* Defaults; Python overrides every colour with the app's theme tokens. */
   :root {
-    --sans: "Inter", "Cantarell", "Ubuntu", "Segoe UI", system-ui, sans-serif;
+    --sans: "Inter Variable", "Inter", "Ubuntu", "Cantarell", system-ui, sans-serif;
     --mono: "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+    --base: #ffffff; --elevated: #ffffff; --text: #1c1c21; --muted: #6b6b76; --faint: #a3a3ad;
+    --border: #e4e4ea; --hover: #ebebf0; --accent: #5b5bd6; --accent-text: #4040b0;
+    --accent-soft: #ececfd; --code: #b4416a; --selection: #d9d9fb; --search-hl: #fff1a8;
+    --success: #2f9e67;
   }
-  :root[data-theme="light"] {
-    --bg: #ffffff; --fg: #1f2328; --muted: #8c959f; --panel: #f6f8fa; --border: #d0d7de;
-    --link: #0969da; --unresolved: #a0a7b0; --code: #a0435c; --selection: #b6d6fd;
-    --accent: #0969da; --accent-fg: #ffffff; --search: #fff3a3; --rule: #d8dee4;
-  }
-  :root[data-theme="dark"] {
-    --bg: #1e1f22; --fg: #dcdfe4; --muted: #7d8590; --panel: #2b2d31; --border: #3d4046;
-    --link: #58a6ff; --unresolved: #6e7681; --code: #e8a0b4; --selection: #264f78;
-    --accent: #2f81f7; --accent-fg: #ffffff; --search: #5a4a00; --rule: #3a3d42;
-  }
-  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); }
+  html, body { height: 100%; margin: 0; background: var(--base); color: var(--text); }
+  body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
   #editor { height: 100%; }
-  .cm-images { padding: 4px 0 8px; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar, #cfcfd8); border-radius: 6px; border: 2px solid var(--base);
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--faint); }
+  ::-webkit-scrollbar-button { display: none; height: 0; }
+
+  .cm-line { padding: 0 2px; }
+  .cm-images { padding: 6px 0 10px; }
   .cm-images img {
     display: block; max-width: 100%; height: auto; margin: 4px 0;
-    border-radius: 4px; border: 1px solid var(--border); cursor: zoom-in;
+    border-radius: 10px; border: 1px solid var(--border); cursor: zoom-in;
+    box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.06);
   }
   .cm-image-broken {
     color: var(--muted); font-style: italic; font-size: 0.9em;
-    border: 1px dashed var(--border); padding: 6px 10px; border-radius: 4px; display: inline-block;
+    border: 1px dashed var(--border); padding: 8px 12px; border-radius: 8px; display: inline-block;
   }
-  .cm-wikilink { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
-  .cm-wikilink * { color: var(--link) !important; }
+  .cm-wikilink {
+    color: var(--accent-text); background: var(--accent-soft);
+    border-radius: 5px; padding: 1px 2px; text-decoration: none;
+  }
+  .cm-wikilink * { color: var(--accent-text) !important; }
   .cm-wikilink.cm-unresolved, .cm-wikilink.cm-unresolved * {
-    color: var(--unresolved) !important; text-decoration-style: dashed;
+    color: var(--faint) !important; background: transparent;
+    text-decoration: underline dashed; text-underline-offset: 3px;
   }
-  .cm-task { cursor: pointer; font-family: var(--mono); color: var(--accent); }
-  .cm-task-done { color: var(--muted); }
+  .cm-task { cursor: pointer; font-family: var(--mono); color: var(--accent); font-weight: 600; }
+  .cm-task-done { color: var(--success); }
   .cm-date-heading {
-    border-top: 1px solid var(--rule); margin-top: 0.8em; padding-top: 0.3em !important;
-    color: var(--muted);
+    border-top: 1px solid var(--border); margin-top: 1.1em; padding-top: 0.5em !important;
+  }
+  .cm-date-heading, .cm-date-heading * {
+    color: var(--muted) !important; font-size: 0.82rem !important; letter-spacing: 0.06em;
+    font-weight: 700 !important;
   }
   #overlay {
-    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82); z-index: 1000;
+    position: fixed; inset: 0; background: rgba(10, 10, 14, 0.85); z-index: 1000;
     display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+    backdrop-filter: blur(4px);
   }
   #overlay[hidden] { display: none; }
-  #overlay img { max-width: 96vw; max-height: 96vh; box-shadow: 0 8px 40px rgba(0,0,0,0.5); }
+  #overlay img {
+    max-width: 94vw; max-height: 94vh; border-radius: 10px;
+    box-shadow: 0 12px 48px rgba(0,0,0,0.5);
+  }
 </style>
 </head>
 <body>

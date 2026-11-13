@@ -6,8 +6,8 @@ import html
 from collections import defaultdict
 from datetime import date, datetime
 
-from PySide6.QtCore import QDate, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPalette, QTextCharFormat
+from PySide6.QtCore import QDate, QModelIndex, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCalendarWidget,
@@ -15,12 +15,14 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -28,20 +30,19 @@ from PySide6.QtWidgets import (
 )
 
 from . import tasks as T
-from .icons import status_icon
+from . import theme
+from .icons import icon, paint_status
 from .search import HL_END, HL_START, full_text_search
 from .vault import Item, Kind, Vault
 
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
-RED = QColor("#cf222e")
-ACCENT = QColor("#2f81f7")
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 2  # group name on header rows
+ROW_ROLE = Qt.ItemDataRole.UserRole + 3  # dict with display data
 
 ALL_PROJECTS = "All projects"
-NO_PROJECT = "(No project)"
+NO_PROJECT = "No project"
 
-
-def muted_color(widget: QWidget) -> QColor:
-    return widget.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
+KIND_NAMES = {Kind.TASK: "Task", Kind.DAILY: "Daily", Kind.PAGE: "Note"}
 
 
 def format_due(d: date, today: date) -> str:
@@ -50,20 +51,302 @@ def format_due(d: date, today: date) -> str:
     return d.isoformat()
 
 
-def _header_button(text: str) -> QPushButton:
-    b = QPushButton(text)
-    b.setFlat(False)
-    return b
+def relative_time(ts: float) -> str:
+    dt = datetime.fromtimestamp(ts)
+    delta = datetime.now() - dt
+    if delta.total_seconds() < 60:
+        return "just now"
+    if delta.total_seconds() < 3600:
+        return f"{int(delta.total_seconds() // 60)} min ago"
+    if delta.days == 0:
+        return f"{int(delta.total_seconds() // 3600)} h ago"
+    if delta.days == 1:
+        return "yesterday"
+    if delta.days < 7:
+        return dt.strftime("%a")
+    return dt.strftime("%Y-%m-%d")
+
+
+# ============================================================================ painting helpers
+
+
+def _font(base: QFont, scale: float = 1.0, weight: QFont.Weight | None = None) -> QFont:
+    f = QFont(base)
+    f.setPointSizeF(base.pointSizeF() * scale)
+    if weight is not None:
+        f.setWeight(weight)
+    return f
+
+
+def paint_chip(
+    p: QPainter, right: float, cy: float, text: str, fg: str, bg: str | None, base_font: QFont
+) -> float:
+    """Draw a pill right-aligned at `right`; returns its left x."""
+    f = _font(base_font, 0.85, QFont.Weight.DemiBold)
+    fm = QFontMetrics(f)
+    w = fm.horizontalAdvance(text) + 14
+    h = fm.height() + 4
+    rect = QRectF(right - w, cy - h / 2, w, h)
+    if bg:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(bg))
+        p.drawRoundedRect(rect, h / 2, h / 2)
+    p.setFont(f)
+    p.setPen(QColor(fg))
+    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+    return rect.left()
+
+
+def paint_row_background(p: QPainter, option: QStyleOptionViewItem) -> QRectF:
+    t = theme.current()
+    r = QRectF(option.rect).adjusted(6, 1, -6, -1)
+    selected = bool(option.state & QStyle.StateFlag.State_Selected)
+    hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+    if selected or hover:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(t.accent_soft if selected else t.hover))
+        p.drawRoundedRect(r, 7, 7)
+    return r
+
+
+def paint_group_header(
+    p: QPainter,
+    option: QStyleOptionViewItem,
+    text: str,
+    count: int | None,
+    color: str,
+    expandable: bool = True,
+) -> None:
+    t = theme.current()
+    r = QRectF(option.rect).adjusted(10, 0, -10, 0)
+    x = r.left()
+    if expandable:
+        open_ = bool(option.state & QStyle.StateFlag.State_Open)
+        ic = icon("chevron-down" if open_ else "chevron-right", t.faint, 12)
+        ic.paint(p, int(x), int(r.center().y() - 6), 12, 12)
+        x += 17
+    f = _font(option.font, 0.8, QFont.Weight.Bold)
+    f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.6)
+    p.setFont(f)
+    p.setPen(QColor(color))
+    fm = QFontMetrics(f)
+    label = text.upper()
+    p.drawText(
+        QRectF(x, r.top(), r.width(), r.height()),
+        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+        label,
+    )
+    if count is not None:
+        x2 = x + fm.horizontalAdvance(label) + 8
+        p.setPen(QColor(t.faint))
+        p.drawText(
+            QRectF(x2, r.top(), 60, r.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            str(count),
+        )
+
+
+# ============================================================================ delegates
+
+
+class TaskDelegate(QStyledItemDelegate):
+    def __init__(self, today_fn, parent=None):
+        super().__init__(parent)
+        self.today_fn = today_fn
+
+    def sizeHint(self, option, index):  # noqa: N802
+        return QSize(100, 30 if index.data(GROUP_ROLE) else 34)
+
+    def paint(self, p: QPainter, option, index: QModelIndex):
+        t = theme.current()
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        group = index.data(GROUP_ROLE)
+        if group:
+            color = {T.OVERDUE: t.danger, T.TODAY: t.accent}.get(group, t.muted)
+            paint_group_header(p, option, group, index.data(ROW_ROLE), color)
+            p.restore()
+            return
+
+        task: Item = index.data(ITEM_ROLE)
+        today = self.today_fn()
+        r = paint_row_background(p, option)
+        cy = r.center().y()
+        paint_status(p, QRectF(r.left() + 8, cy - 8, 16, 16), task.status)
+
+        right = r.right() - 8
+        done = task.status == "done"
+        if done and task.completed:
+            right = (
+                paint_chip(
+                    p,
+                    right,
+                    cy,
+                    f"✓ {format_due(task.completed, today)}",
+                    t.faint,
+                    None,
+                    option.font,
+                )
+                - 6
+            )
+        elif task.deadline:
+            text = format_due(task.deadline, today)
+            if T.is_overdue(task, today):
+                fg, bg = t.danger, t.danger_soft
+            elif task.deadline == today:
+                fg, bg = t.accent_text, t.accent_soft
+            else:
+                fg, bg = t.muted, t.hover
+            right = paint_chip(p, right, cy, text, fg, bg, option.font) - 6
+        if task.project:
+            f = _font(option.font, 0.85)
+            fm = QFontMetrics(f)
+            proj = fm.elidedText(task.project, Qt.TextElideMode.ElideRight, 90)
+            w = fm.horizontalAdvance(proj)
+            p.setFont(f)
+            p.setPen(QColor(t.faint))
+            p.drawText(
+                QRectF(right - w, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, proj
+            )
+            right -= w + 10
+
+        f = QFont(option.font)
+        if done:
+            f.setStrikeOut(True)
+        p.setFont(f)
+        p.setPen(QColor(t.faint if done else t.text))
+        title_rect = QRectF(r.left() + 32, r.top(), max(10, right - r.left() - 34), r.height())
+        title = QFontMetrics(f).elidedText(
+            task.title, Qt.TextElideMode.ElideRight, int(title_rect.width())
+        )
+        p.drawText(title_rect, Qt.AlignmentFlag.AlignVCenter, title)
+        p.restore()
+
+
+class DailyDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):  # noqa: N802
+        return QSize(100, 30 if index.data(GROUP_ROLE) else 32)
+
+    def paint(self, p: QPainter, option, index):
+        t = theme.current()
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        day = index.data(GROUP_ROLE)
+        if day:
+            is_today = day == date.today()
+            label = index.data(Qt.ItemDataRole.DisplayRole)
+            paint_group_header(
+                p,
+                option,
+                label + ("  · today" if is_today else ""),
+                None,
+                t.accent if is_today else t.muted,
+            )
+            p.restore()
+            return
+        note: Item = index.data(ITEM_ROLE)
+        r = paint_row_background(p, option)
+        f_time = _font(option.font, 0.88)
+        p.setFont(f_time)
+        p.setPen(QColor(t.faint))
+        p.drawText(
+            QRectF(r.left() + 12, r.top(), 44, r.height()),
+            Qt.AlignmentFlag.AlignVCenter,
+            note.created.strftime("%H:%M"),
+        )
+        p.setFont(option.font)
+        p.setPen(QColor(t.text))
+        rect = QRectF(r.left() + 60, r.top(), r.width() - 68, r.height())
+        p.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(option.font).elidedText(
+                note.title, Qt.TextElideMode.ElideRight, int(rect.width())
+            ),
+        )
+        p.restore()
+
+
+class NoteDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):  # noqa: N802
+        return QSize(100, 48)
+
+    def paint(self, p: QPainter, option, index):
+        t = theme.current()
+        page: Item = index.data(ITEM_ROLE)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = paint_row_background(p, option)
+        x = r.left() + 12
+        if page.pinned:
+            icon("pin", t.accent, 14).paint(p, int(x), int(r.top() + 9), 14, 14)
+            x += 20
+        f_title = _font(option.font, 1.0, QFont.Weight.DemiBold)
+        p.setFont(f_title)
+        p.setPen(QColor(t.text))
+        p.drawText(
+            QRectF(x, r.top() + 5, r.right() - x - 8, 20),
+            Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(f_title).elidedText(
+                page.title, Qt.TextElideMode.ElideRight, int(r.right() - x - 8)
+            ),
+        )
+        f_sub = _font(option.font, 0.85)
+        p.setFont(f_sub)
+        p.setPen(QColor(t.faint))
+        preview = " ".join(page.body.split())[:120] or "Empty note"
+        sub = f"{relative_time(page.mtime)}  ·  {preview}"
+        p.drawText(
+            QRectF(r.left() + 12, r.top() + 24, r.width() - 20, 18),
+            Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(f_sub).elidedText(sub, Qt.TextElideMode.ElideRight, int(r.width() - 20)),
+        )
+        p.restore()
+
+
+# ============================================================================ shared bits
+
+
+def section_header(title: str, button_tip: str) -> tuple[QWidget, QToolButton]:
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(4, 2, 0, 2)
+    label = QLabel(title)
+    label.setObjectName("SectionTitle")
+    btn = QToolButton()
+    btn.setObjectName("IconButton")
+    btn.setToolTip(button_tip)
+    btn.setIconSize(QSize(18, 18))
+    lay.addWidget(label)
+    lay.addStretch(1)
+    lay.addWidget(btn)
+    return w, btn
+
+
+def _setup_view(view: QAbstractItemView) -> None:
+    view.setMouseTracking(True)
+    view.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover)
+    view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    view.setFrameShape(QListWidget.Shape.NoFrame)
 
 
 class _ListBase(QWidget):
     itemActivated = Signal(object)
     newRequested = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, title: str, tip: str, parent=None):
         super().__init__(parent)
+        self.setObjectName("ListPane")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.vault: Vault | None = None
         self._current: Item | None = None
+        self.header, self.new_btn = section_header(title, tip)
+        self.new_btn.clicked.connect(self.newRequested)
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(10, 12, 10, 10)
+        self.lay.setSpacing(8)
+        self.lay.addWidget(self.header)
 
     def set_vault(self, vault: Vault) -> None:
         self.vault = vault
@@ -72,8 +355,37 @@ class _ListBase(QWidget):
         self._current = item
         self._select(item)
 
+    def apply_theme(self) -> None:
+        self.new_btn.setIcon(icon("plus", theme.current().text))
+
     def _select(self, item: Item | None) -> None:  # pragma: no cover - overridden
         pass
+
+
+class _GroupTree(QTreeWidget):
+    """Single-column tree whose group rows toggle on click."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self.setIndentation(0)
+        self.setRootIsDecorated(False)
+        self.setExpandsOnDoubleClick(False)
+        self.setUniformRowHeights(False)
+        _setup_view(self)
+        self.itemClicked.connect(self._toggle)
+
+    def _toggle(self, item: QTreeWidgetItem, _col: int) -> None:
+        if item.data(0, GROUP_ROLE):
+            item.setExpanded(not item.isExpanded())
+
+
+def _header_item(text: str, group, count: int | None = None) -> QTreeWidgetItem:
+    head = QTreeWidgetItem([text])
+    head.setData(0, GROUP_ROLE, group)
+    head.setData(0, ROW_ROLE, count)
+    head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+    return head
 
 
 # ============================================================================ tasks
@@ -81,53 +393,47 @@ class _ListBase(QWidget):
 
 class TaskList(_ListBase):
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__("Tasks", "New task (Ctrl+T)", parent)
         self.today_fn = date.today
         self._expanded = {T.WAITING: False, T.DONE: False}
 
-        self.new_btn = _header_button("+ New task")
-        self.new_btn.setToolTip("New task (Ctrl+T)")
-        self.new_btn.clicked.connect(self.newRequested)
         self.project = QComboBox()
-        self.project.setMinimumContentsLength(10)
+        self.project.setMinimumContentsLength(8)
         self.project.currentIndexChanged.connect(self.refresh)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter by title…")
+        self.filter.setObjectName("SearchField")
+        self.filter.setPlaceholderText("Filter tasks…")
         self.filter.setClearButtonEnabled(True)
+        self._filter_icon = self.filter.addAction(
+            icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
         self.filter.textChanged.connect(self.refresh)
-        self.show_all_done = QCheckBox("Show all done")
+        self.show_all_done = QCheckBox("Show all done tasks")
         self.show_all_done.setToolTip(
             f"Otherwise only tasks done in the last {T.DONE_WINDOW_DAYS} days"
         )
         self.show_all_done.toggled.connect(self.refresh)
 
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(3)
-        self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(12)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        hdr = self.tree.header()
-        hdr.setStretchLastSection(False)
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree = _GroupTree()
+        self.tree.setItemDelegate(TaskDelegate(lambda: self.today_fn(), self.tree))
         self.tree.itemSelectionChanged.connect(self._on_selection)
         self.tree.itemExpanded.connect(lambda it: self._remember(it, True))
         self.tree.itemCollapsed.connect(lambda it: self._remember(it, False))
 
-        top = QHBoxLayout()
-        top.addWidget(self.project, 1)
-        top.addWidget(self.new_btn)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.addLayout(top)
-        lay.addWidget(self.filter)
-        lay.addWidget(self.tree, 1)
-        lay.addWidget(self.show_all_done)
+        filters = QHBoxLayout()
+        filters.setSpacing(6)
+        filters.addWidget(self.filter, 3)
+        filters.addWidget(self.project, 2)
+        self.lay.addLayout(filters)
+        self.lay.addWidget(self.tree, 1)
+        self.lay.addWidget(self.show_all_done)
+
+    def apply_theme(self) -> None:
+        super().apply_theme()
+        self._filter_icon.setIcon(icon("search"))
 
     def _remember(self, it: QTreeWidgetItem, expanded: bool) -> None:
-        name = it.data(0, ITEM_ROLE + 1)
+        name = it.data(0, GROUP_ROLE)
         if name:
             self._expanded[name] = expanded
 
@@ -138,8 +444,7 @@ class TaskList(_ListBase):
             self.project.blockSignals(True)
             self.project.clear()
             self.project.addItems(names)
-            idx = self.project.findText(current)
-            self.project.setCurrentIndex(max(idx, 0))
+            self.project.setCurrentIndex(max(self.project.findText(current), 0))
             self.project.blockSignals(False)
 
     def refresh(self) -> None:
@@ -157,45 +462,16 @@ class TaskList(_ListBase):
         if needle:
             tasks = [t for t in tasks if needle in t.title.lower()]
 
-        muted = muted_color(self)
         scroll = self.tree.verticalScrollBar().value()
         self.tree.blockSignals(True)
         self.tree.clear()
         for name, group in T.group_tasks(tasks, today, self.show_all_done.isChecked()):
-            head = QTreeWidgetItem([f"{name.upper()}  ({len(group)})"])
-            head.setData(0, ITEM_ROLE + 1, name)
-            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            f = head.font(0)
-            f.setBold(True)
-            f.setPointSizeF(f.pointSizeF() * 0.85)
-            head.setFont(0, f)
-            if name == T.OVERDUE:
-                head.setForeground(0, QBrush(RED))
-            elif name == T.TODAY:
-                head.setForeground(0, QBrush(ACCENT))
-            else:
-                head.setForeground(0, QBrush(muted))
+            head = _header_item(name, name, len(group))
             self.tree.addTopLevelItem(head)
-            head.setFirstColumnSpanned(True)
             for task in group:
-                due = format_due(task.deadline, today) if task.deadline else ""
-                row = QTreeWidgetItem([task.title, task.project, due])
+                row = QTreeWidgetItem([task.title])
                 row.setData(0, ITEM_ROLE, task)
-                row.setIcon(0, status_icon(task.status))
                 row.setToolTip(0, f"{task.title}\nStatus: {task.status}")
-                row.setForeground(1, QBrush(muted))
-                if T.is_overdue(task, today):
-                    row.setForeground(2, QBrush(RED))
-                    if task.status == "waiting":
-                        row.setForeground(0, QBrush(RED))
-                if task.status == "done":
-                    font = row.font(0)
-                    font.setStrikeOut(True)
-                    row.setFont(0, font)
-                    for c in range(3):
-                        row.setForeground(c, QBrush(muted))
-                    if task.completed:
-                        row.setText(2, f"✓ {format_due(task.completed, today)}")
                 head.addChild(row)
             head.setExpanded(self._expanded.get(name, True))
         self.tree.blockSignals(False)
@@ -222,7 +498,6 @@ class TaskList(_ListBase):
             self.itemActivated.emit(item)
 
     def visible_titles(self) -> list[str]:
-        """Titles in display order (for tests)."""
         out = []
         for i in range(self.tree.topLevelItemCount()):
             head = self.tree.topLevelItem(i)
@@ -235,65 +510,58 @@ class TaskList(_ListBase):
 
 class DailyList(_ListBase):
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.new_btn = _header_button("+ New daily note")
-        self.new_btn.setToolTip("New daily note (Ctrl+Shift+D)")
-        self.new_btn.clicked.connect(self.newRequested)
-
+        super().__init__("Daily notes", "New daily note (Ctrl+Shift+D)", parent)
         self.calendar = QCalendarWidget()
         self.calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
         self.calendar.setGridVisible(False)
         self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        self.calendar.setHorizontalHeaderFormat(
+            QCalendarWidget.HorizontalHeaderFormat.ShortDayNames
+        )
         self.calendar.clicked.connect(self._on_date_clicked)
-        self.calendar.setMaximumHeight(230)
+        self.calendar.setFixedHeight(230)
 
-        self.tree = QTreeWidget()
-        self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(12)
-        self.tree.setUniformRowHeights(True)
+        self.tree = _GroupTree()
+        self.tree.setItemDelegate(DailyDelegate(self.tree))
         self.tree.itemSelectionChanged.connect(self._on_selection)
 
         self.hint = QLabel()
-        self.hint.setStyleSheet("color: gray;")
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.addWidget(self.new_btn)
-        lay.addWidget(self.calendar)
-        lay.addWidget(self.hint)
-        lay.addWidget(self.tree, 1)
+        self.hint.setObjectName("Hint")
         self.hint.hide()
+        self.lay.addWidget(self.calendar)
+        self.lay.addWidget(self.hint)
+        self.lay.addWidget(self.tree, 1)
         self._day_items: dict[date, QTreeWidgetItem] = {}
 
     def refresh(self) -> None:
         if self.vault is None:
             return
+        t = theme.current()
         by_day: dict[date, list[Item]] = defaultdict(list)
         for note in self.vault.of_kind(Kind.DAILY):
             by_day[note.created.date()].append(note)
 
-        # calendar markers
         self.calendar.setDateTextFormat(QDate(), QTextCharFormat())
-        fmt = QTextCharFormat()
-        fmt.setFontWeight(QFont.Weight.Bold)
-        fmt.setForeground(QBrush(ACCENT))
-        fmt.setFontUnderline(True)
+        weekend = QTextCharFormat()
+        weekend.setForeground(QBrush(QColor(t.muted)))
+        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            self.calendar.setWeekdayTextFormat(day, weekend)
+        header = QTextCharFormat()
+        header.setForeground(QBrush(QColor(t.faint)))
+        header.setFontWeight(QFont.Weight.DemiBold)
+        self.calendar.setHeaderTextFormat(header)
+        marked = QTextCharFormat()
+        marked.setFontWeight(QFont.Weight.Bold)
+        marked.setForeground(QBrush(QColor(t.accent)))
         for d in by_day:
-            self.calendar.setDateTextFormat(QDate(d.year, d.month, d.day), fmt)
+            self.calendar.setDateTextFormat(QDate(d.year, d.month, d.day), marked)
 
-        muted = muted_color(self)
         scroll = self.tree.verticalScrollBar().value()
         self.tree.blockSignals(True)
         self.tree.clear()
         self._day_items.clear()
         for d in sorted(by_day, reverse=True):
-            head = QTreeWidgetItem([d.strftime("%a %Y-%m-%d")])
-            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            f = head.font(0)
-            f.setBold(True)
-            head.setFont(0, f)
-            if d == date.today():
-                head.setForeground(0, QBrush(ACCENT))
+            head = _header_item(d.strftime("%a %Y-%m-%d"), d)
             self.tree.addTopLevelItem(head)
             self._day_items[d] = head
             for note in sorted(by_day[d], key=lambda n: n.created):
@@ -302,8 +570,6 @@ class DailyList(_ListBase):
                 row.setToolTip(0, note.title)
                 head.addChild(row)
             head.setExpanded(True)
-            if not by_day[d]:
-                head.setForeground(0, QBrush(muted))
         self.tree.blockSignals(False)
         self._select(self._current)
         self.tree.verticalScrollBar().setValue(scroll)
@@ -336,7 +602,7 @@ class DailyList(_ListBase):
             return
         self.hint.hide()
         self.tree.scrollToItem(head, QAbstractItemView.ScrollHint.PositionAtTop)
-        head.child(0).setSelected(True)  # triggers itemActivated
+        head.child(0).setSelected(True)
 
     def _on_selection(self) -> None:
         sel = self.tree.selectedItems()
@@ -349,16 +615,12 @@ class DailyList(_ListBase):
 
 class NotesList(_ListBase):
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.new_btn = _header_button("+ New note")
-        self.new_btn.setToolTip("New note (Ctrl+N)")
-        self.new_btn.clicked.connect(self.newRequested)
+        super().__init__("Notes", "New note (Ctrl+Shift+N)", parent)
         self.list = QListWidget()
+        _setup_view(self.list)
+        self.list.setItemDelegate(NoteDelegate(self.list))
         self.list.itemSelectionChanged.connect(self._on_selection)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.addWidget(self.new_btn)
-        lay.addWidget(self.list, 1)
+        self.lay.addWidget(self.list, 1)
 
     def refresh(self) -> None:
         if self.vault is None:
@@ -367,7 +629,7 @@ class NotesList(_ListBase):
         self.list.blockSignals(True)
         self.list.clear()
         for page in pages:
-            row = QListWidgetItem(("📌 " if page.pinned else "") + page.title)
+            row = QListWidgetItem(page.title)
             row.setData(ITEM_ROLE, page)
             row.setToolTip(f"Last edited {datetime.fromtimestamp(page.mtime):%Y-%m-%d %H:%M}")
             self.list.addItem(row)
@@ -394,26 +656,37 @@ class NotesList(_ListBase):
 # ============================================================================ search
 
 
-KIND_NAMES = {Kind.TASK: "Task", Kind.DAILY: "Daily", Kind.PAGE: "Note"}
-
-
 class SearchView(QWidget):
     hitActivated = Signal(object, int, int)  # item, offset, length
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("ListPane")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.vault: Vault | None = None
+
+        title = QLabel("Search")
+        title.setObjectName("SectionTitle")
         self.query = QLineEdit()
-        self.query.setPlaceholderText("Search all content…  (all words must match)")
+        self.query.setObjectName("SearchField")
+        self.query.setPlaceholderText("Search everything…")
         self.query.setClearButtonEnabled(True)
-        self.kind_boxes = {}
+        self._query_icon = self.query.addAction(
+            icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
+
+        self.kind_boxes: dict[Kind, QToolButton] = {}
         kinds = QHBoxLayout()
+        kinds.setSpacing(6)
         for kind, label in ((Kind.TASK, "Tasks"), (Kind.DAILY, "Daily"), (Kind.PAGE, "Notes")):
-            cb = QCheckBox(label)
-            cb.setChecked(True)
-            cb.toggled.connect(self._schedule)
-            self.kind_boxes[kind] = cb
-            kinds.addWidget(cb)
+            b = QToolButton()
+            b.setObjectName("ChipButton")
+            b.setText(label)
+            b.setCheckable(True)
+            b.setChecked(True)
+            b.toggled.connect(self._schedule)
+            self.kind_boxes[kind] = b
+            kinds.addWidget(b)
         kinds.addStretch(1)
 
         self.use_dates = QCheckBox("Date range")
@@ -430,13 +703,14 @@ class SearchView(QWidget):
         dates = QHBoxLayout()
         dates.addWidget(self.use_dates)
         dates.addWidget(self.date_from)
-        dates.addWidget(QLabel("–"))
         dates.addWidget(self.date_to)
         dates.addStretch(1)
 
         self.status = QLabel()
-        self.status.setStyleSheet("color: gray;")
+        self.status.setObjectName("Muted")
         self.results = QListWidget()
+        self.results.setObjectName("SearchResults")
+        _setup_view(self.results)
         self.results.setWordWrap(True)
         self.results.itemActivated.connect(self._open)
         self.results.itemClicked.connect(self._open)
@@ -447,7 +721,12 @@ class SearchView(QWidget):
         self.query.returnPressed.connect(self.run)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(10, 12, 10, 10)
+        lay.setSpacing(8)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(4, 2, 0, 2)
+        title_row.addWidget(title)
+        lay.addLayout(title_row)
         lay.addWidget(self.query)
         lay.addLayout(kinds)
         lay.addLayout(dates)
@@ -456,6 +735,10 @@ class SearchView(QWidget):
 
     def set_vault(self, vault: Vault) -> None:
         self.vault = vault
+
+    def apply_theme(self) -> None:
+        self._query_icon.setIcon(icon("search"))
+        self.run()
 
     def _schedule(self, *_):
         self._timer.start()
@@ -470,6 +753,7 @@ class SearchView(QWidget):
         if self.vault is None or not q:
             self.status.setText("")
             return
+        t = theme.current()
         kinds = {k for k, cb in self.kind_boxes.items() if cb.isChecked()}
         d_from = d_to = None
         if self.use_dates.isChecked():
@@ -478,24 +762,27 @@ class SearchView(QWidget):
         hits = full_text_search(self.vault.all_items(), q, kinds or None, d_from, d_to)
         self.status.setText(f"{len(hits)} result{'s' if len(hits) != 1 else ''}")
         first_word = q.split()[0]
-        muted = muted_color(self).name()
         for hit in hits:
             snippet = html.escape(hit.snippet)
-            snippet = snippet.replace(HL_START, "<b style='background:#fff3a3;color:#000'>")
-            snippet = snippet.replace(HL_END, "</b>")
+            snippet = snippet.replace(
+                HL_START,
+                f"<span style='background:{t.search_hl};color:{t.text};font-weight:600'>",
+            ).replace(HL_END, "</span>")
             when = hit.item.created.strftime("%Y-%m-%d")
             text = (
-                f"<b>{html.escape(hit.item.title)}</b>"
-                f" <span style='color:{muted}'>· {KIND_NAMES[hit.item.kind]} · {when}</span>"
-                f"<br><span>{snippet}</span>"
+                f"<div style='font-weight:600'>{html.escape(hit.item.title)}"
+                f" <span style='color:{t.faint};font-weight:400'>"
+                f"&nbsp;{KIND_NAMES[hit.item.kind]} · {when}</span></div>"
+                f"<div style='color:{t.muted}'>{snippet}</div>"
             )
             row = QListWidgetItem()
             row.setData(ITEM_ROLE, (hit.item, hit.offset, len(first_word)))
             label = QLabel(text)
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.RichText)
-            label.setContentsMargins(4, 4, 4, 4)
+            label.setContentsMargins(10, 7, 10, 7)
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            label.setStyleSheet("background: transparent;")
             row.setSizeHint(label.sizeHint())
             self.results.addItem(row)
             self.results.setItemWidget(row, label)

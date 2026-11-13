@@ -5,31 +5,23 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QRectF, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import (
-    QAction,
-    QActionGroup,
-    QColor,
-    QFont,
-    QGuiApplication,
-    QKeySequence,
-    QPainter,
-)
+from PySide6.QtCore import QFileSystemWatcher, QSettings, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
-    QListWidget,
-    QListWidgetItem,
+    QHBoxLayout,
     QMainWindow,
     QMessageBox,
     QSplitter,
     QStackedWidget,
-    QStyledItemDelegate,
+    QWidget,
 )
 
 from . import __version__, theme
 from .detail import DetailPane
 from .icons import app_icon
 from .lists import DailyList, NotesList, SearchView, TaskList
+from .rail import Rail
 from .switcher import QuickSwitcher
 from .tasks import add_update_section, overdue_count
 from .vault import DAILY_DIR, NOTES_DIR, TASKS_DIR, Item, Kind, Vault
@@ -37,33 +29,6 @@ from .vault import DAILY_DIR, NOTES_DIR, TASKS_DIR, Item, Kind, Vault
 TASKS, DAILY, NOTES, SEARCH = range(4)
 SECTION_FOR_KIND = {Kind.TASK: TASKS, Kind.DAILY: DAILY, Kind.PAGE: NOTES}
 DEFAULT_TITLES = {Kind.TASK: "New task", Kind.DAILY: "New note", Kind.PAGE: "New page"}
-BADGE_ROLE = Qt.ItemDataRole.UserRole + 10
-
-
-class RailDelegate(QStyledItemDelegate):
-    """Draws a red count badge (overdue tasks) on rail items."""
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        count = index.data(BADGE_ROLE)
-        if not count:
-            return
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        text = str(count)
-        font = QFont(option.font)
-        font.setBold(True)
-        font.setPointSizeF(font.pointSizeF() * 0.8)
-        painter.setFont(font)
-        w = max(18, painter.fontMetrics().horizontalAdvance(text) + 10)
-        r = option.rect
-        badge = QRectF(r.right() - w - 6, r.center().y() - 9, w, 18)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#cf222e"))
-        painter.drawRoundedRect(badge, 9, 9)
-        painter.setPen(QColor("white"))
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
-        painter.restore()
 
 
 class MainWindow(QMainWindow):
@@ -85,15 +50,9 @@ class MainWindow(QMainWindow):
         self.resize(1300, 820)
 
         # ---- rail
-        self.rail = QListWidget()
-        self.rail.setItemDelegate(RailDelegate(self.rail))
-        self.rail.setFixedWidth(130)
-        self.rail.setFrameShape(QListWidget.Shape.NoFrame)
-        for label in ("☑  Tasks", "📅  Daily", "📝  Notes", "🔍  Search"):
-            it = QListWidgetItem(label)
-            it.setSizeHint(QSize(120, 38))
-            self.rail.addItem(it)
-        self.rail.currentRowChanged.connect(self._on_section)
+        self.rail = Rail()
+        self.rail.sectionChanged.connect(self._on_section)
+        self.rail.themeToggleRequested.connect(self.toggle_theme)
 
         # ---- lists
         self.task_list = TaskList()
@@ -113,6 +72,7 @@ class MainWindow(QMainWindow):
 
         # ---- detail
         self.detail = DetailPane()
+        self.detail.deadline.today_fn = lambda: self.today()
         self.editor = self.detail.editor
         self.editor.textEdited.connect(self._on_text)
         self.editor.linkActivated.connect(self._on_link)
@@ -123,14 +83,21 @@ class MainWindow(QMainWindow):
         self.detail.openItemRequested.connect(lambda item: self.open_item(item))
 
         self.splitter = QSplitter()
-        self.splitter.addWidget(self.rail)
+        self.splitter.setHandleWidth(1)
         self.splitter.addWidget(self.stack)
         self.splitter.addWidget(self.detail)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setStretchFactor(2, 1)
-        self.splitter.setSizes([130, 380, 790])
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([380, 820])
         self.splitter.setCollapsible(0, False)
-        self.setCentralWidget(self.splitter)
+        self.splitter.setCollapsible(1, False)
+        central = QWidget()
+        row = QHBoxLayout(central)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.rail)
+        row.addWidget(self.splitter, 1)
+        self.setCentralWidget(central)
 
         # ---- timers
         self._save_timer = QTimer(self, singleShot=True, interval=1000)
@@ -194,15 +161,18 @@ class MainWindow(QMainWindow):
         act(g, "&Forward", self.go_forward, "Alt+Right")
 
         v = mb.addMenu("&View")
+        act(v, "Toggle &dark mode", self.toggle_theme, "Ctrl+Shift+L")
         theme_menu = v.addMenu("&Theme")
         group = QActionGroup(self)
         current = self.theme_mode()
+        self._theme_actions: dict[str, QAction] = {}
         for mode in theme.MODES:
             a = QAction(mode.capitalize(), self, checkable=True)
             a.setChecked(mode == current)
             a.triggered.connect(lambda _=False, m=mode: self.set_theme_mode(m))
             group.addAction(a)
             theme_menu.addAction(a)
+            self._theme_actions[mode] = a
 
         h = mb.addMenu("&Help")
         act(h, "&About", self._about)
@@ -221,6 +191,7 @@ class MainWindow(QMainWindow):
         self._docs.clear()
         self.detail.show_empty()
         self.setWindowTitle(f"Task Tracker — {vault.root.name}")
+        self.rail.set_vault_name(vault.root.name)
         self.refresh_views()
         self._reset_watches()
         if self.rail.currentRow() < 0:
@@ -230,7 +201,7 @@ class MainWindow(QMainWindow):
         geo = self.settings.value("window/geometry")
         if geo is not None:
             self.restoreGeometry(geo)
-        state = self.settings.value("window/splitter")
+        state = self.settings.value("window/splitter2")
         if state is not None:
             self.splitter.restoreState(state)
         self.set_section(int(self.settings.value("window/section", TASKS)))
@@ -242,14 +213,22 @@ class MainWindow(QMainWindow):
 
     def set_theme_mode(self, mode: str) -> None:
         self.settings.setValue("theme", mode)
+        if action := getattr(self, "_theme_actions", {}).get(mode):
+            action.setChecked(True)
         self.apply_theme()
 
+    def toggle_theme(self) -> None:
+        self.set_theme_mode("light" if theme.current().dark else "dark")
+
     def apply_theme(self) -> None:
-        dark = theme.is_dark(self.theme_mode())
-        theme.apply(dark)
-        self.editor.set_dark(dark)
-        if hasattr(self, "task_list"):
+        theme.apply(theme.is_dark(self.theme_mode()))
+        self.rail.apply_theme()
+        for w in (self.task_list, self.daily_list, self.notes_list, self.search_view, self.detail):
+            w.apply_theme()
+        if getattr(self, "vault", None) is not None and self.vault.items is not None:
             self.refresh_views()
+        for w in (self.task_list.tree, self.daily_list.tree, self.notes_list.list):
+            w.viewport().update()
 
     # ================================================================== sections
     def set_section(self, index: int) -> None:
@@ -269,9 +248,7 @@ class MainWindow(QMainWindow):
         self.task_list.refresh()
         self.daily_list.refresh()
         self.notes_list.refresh()
-        n = overdue_count(self.vault.of_kind(Kind.TASK), self.today())
-        self.rail.item(TASKS).setData(BADGE_ROLE, n)
-        self.rail.item(TASKS).setToolTip(f"{n} overdue" if n else "")
+        self.rail.set_badge(TASKS, overdue_count(self.vault.of_kind(Kind.TASK), self.today()))
         titles = sorted(
             ({"title": i.title, "kind": i.kind.value} for i in self.vault.all_items()),
             key=lambda d: d["title"].lower(),
@@ -576,6 +553,6 @@ class MainWindow(QMainWindow):
             return
         self.save_dirty()
         self.settings.setValue("window/geometry", self.saveGeometry())
-        self.settings.setValue("window/splitter", self.splitter.saveState())
+        self.settings.setValue("window/splitter2", self.splitter.saveState())
         self.settings.setValue("window/section", max(0, self.rail.currentRow()))
         super().closeEvent(event)

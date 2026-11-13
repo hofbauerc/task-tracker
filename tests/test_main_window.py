@@ -60,17 +60,16 @@ def test_new_task_title_rename_and_body_save(qtbot, window):
 
 def test_status_and_deadline_save_immediately(qtbot, window):
     item = window.new_item(Kind.TASK, "Write report")
-    window.detail.has_deadline.setChecked(True)
-    window.detail.deadline.setDate(date(2026, 11, 12))
+    window.detail.deadline.set_date(date(2026, 11, 12), emit=True)
     meta, _ = parse_front_matter(item.path.read_text())
     assert meta["deadline"] == date(2026, 11, 12)
-    assert window.rail.item(TASKS).data(mw.BADGE_ROLE) == 1  # overdue
+    assert window.rail.badge(TASKS) == 1  # overdue
 
     window.detail.status.setCurrentIndex(3)
     window.detail.status.activated.emit(3)
     meta, _ = parse_front_matter(item.path.read_text())
     assert meta["status"] == "done" and "completed" in meta
-    assert window.rail.item(TASKS).data(mw.BADGE_ROLE) == 0
+    assert window.rail.badge(TASKS) == 0
 
 
 def test_add_update_inserts_today_heading(qtbot, window):
@@ -189,7 +188,7 @@ def test_notes_pinned_first(qtbot, window):
     a.meta["pinned"] = True
     window.vault.save(a)
     window.refresh_views()
-    assert window.notes_list.list.item(0).text() == "📌 Alpha"
+    assert window.notes_list.list.item(0).text() == "Alpha"
     assert window.rail.currentRow() == NOTES
 
 
@@ -220,3 +219,26 @@ def test_ctrl_v_screenshot_end_to_end(qtbot, window):
         ),
         timeout=5000,
     )
+
+
+def test_theme_toggle(qtbot, window):
+    from task_tracker import theme
+
+    window.set_theme_mode("light")
+    assert not theme.current().dark
+    window.toggle_theme()
+    assert theme.current().dark
+    assert window.settings.value("theme") == "dark"
+    assert window.rail.theme_button.text() == "Light mode"
+    qtbot.waitUntil(
+        lambda: run_js(qtbot, window.editor, "document.documentElement.dataset.theme") == "dark",
+        timeout=3000,
+    )
+    bg = run_js(
+        qtbot,
+        window.editor,
+        "getComputedStyle(document.documentElement).getPropertyValue('--base').trim()",
+    )
+    assert bg == theme.DARK.base
+    window.toggle_theme()
+    assert not theme.current().dark

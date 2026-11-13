@@ -376,38 +376,61 @@ function insertTime(view) {
 // ------------------------------------------------------------------ theme
 
 const highlight = HighlightStyle.define([
-  { tag: t.heading1, fontSize: "1.6em", fontWeight: "700" },
-  { tag: t.heading2, fontSize: "1.35em", fontWeight: "700" },
-  { tag: t.heading3, fontSize: "1.15em", fontWeight: "700" },
-  { tag: [t.heading4, t.heading5, t.heading6], fontWeight: "700" },
+  { tag: t.heading1, fontSize: "1.75em", fontWeight: "750", letterSpacing: "-0.02em" },
+  { tag: t.heading2, fontSize: "1.4em", fontWeight: "700", letterSpacing: "-0.01em" },
+  { tag: t.heading3, fontSize: "1.18em", fontWeight: "650" },
+  { tag: [t.heading4, t.heading5, t.heading6], fontWeight: "650" },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
-  { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: t.link, color: "var(--link)" },
-  { tag: t.url, color: "var(--muted)" },
-  { tag: t.monospace, fontFamily: "var(--mono)", color: "var(--code)" },
+  { tag: t.strikethrough, textDecoration: "line-through", color: "var(--muted)" },
+  { tag: t.link, color: "var(--accent-text)" },
+  { tag: t.url, color: "var(--faint)" },
+  {
+    tag: t.monospace,
+    fontFamily: "var(--mono)",
+    fontSize: "0.9em",
+    color: "var(--code)",
+    backgroundColor: "var(--hover)",
+    borderRadius: "4px",
+    padding: "1px 3px",
+  },
   { tag: t.quote, color: "var(--muted)", fontStyle: "italic" },
-  { tag: [t.processingInstruction, t.contentSeparator], color: "var(--muted)" },
+  { tag: [t.processingInstruction, t.contentSeparator], color: "var(--faint)" },
 ]);
 
 const baseTheme = EditorView.theme({
-  "&": { height: "100%", color: "var(--fg)", backgroundColor: "var(--bg)" },
+  "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--base)" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--sans)", lineHeight: "1.6", padding: "12px 0 40vh 0" },
-  ".cm-content": { maxWidth: "900px", margin: "0 auto", padding: "0 24px", caretColor: "var(--fg)" },
-  ".cm-cursor": { borderLeftColor: "var(--fg)" },
-  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
-    backgroundColor: "var(--selection) !important",
+  ".cm-scroller": {
+    fontFamily: "var(--sans)",
+    fontSize: "15px",
+    lineHeight: "1.7",
+    padding: "8px 0 40vh 0",
   },
-  ".cm-placeholder": { color: "var(--muted)" },
-  ".cm-tooltip": { backgroundColor: "var(--panel)", color: "var(--fg)", border: "1px solid var(--border)" },
+  ".cm-content": { maxWidth: "820px", margin: "0 auto", padding: "0 28px", caretColor: "var(--accent)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection":
+    { backgroundColor: "var(--selection) !important" },
+  ".cm-placeholder": { color: "var(--faint)" },
+  ".cm-tooltip": {
+    backgroundColor: "var(--elevated)",
+    color: "var(--text)",
+    border: "1px solid var(--border)",
+    borderRadius: "10px",
+    boxShadow: "0 8px 30px rgba(0,0,0,.18)",
+    overflow: "hidden",
+  },
+  ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--sans)", padding: "4px" },
+  ".cm-tooltip-autocomplete > ul > li": { padding: "4px 10px !important", borderRadius: "6px" },
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
     backgroundColor: "var(--accent)",
-    color: "var(--accent-fg)",
+    color: "#ffffff",
   },
-  ".cm-completionDetail": { opacity: "0.7", marginLeft: "1em", fontStyle: "normal" },
-  ".cm-panels": { backgroundColor: "var(--panel)", color: "var(--fg)" },
-  ".cm-searchMatch": { backgroundColor: "var(--search)" },
+  ".cm-completionDetail": { opacity: "0.65", marginLeft: "1em", fontStyle: "normal", fontSize: "0.85em" },
+  ".cm-panels": { backgroundColor: "var(--elevated)", color: "var(--text)", borderColor: "var(--border)" },
+  ".cm-panels input, .cm-panels button": { fontFamily: "var(--sans)" },
+  ".cm-searchMatch": { backgroundColor: "var(--search-hl)", borderRadius: "3px" },
+  ".cm-selectionMatch": { backgroundColor: "var(--accent-soft)" },
 });
 
 // ------------------------------------------------------------------ editor setup
@@ -527,8 +550,11 @@ window.editorApi = {
     titleSet = new Set(list.map((x) => x.title.toLowerCase()));
     view.dispatch({ effects: refreshDecorations.of(null) });
   },
-  setTheme(dark) {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  setTheme(dark, vars) {
+    const root = document.documentElement;
+    root.dataset.theme = dark ? "dark" : "light";
+    root.style.colorScheme = dark ? "dark" : "light";
+    for (const [k, v] of Object.entries(vars || {})) root.style.setProperty(k, v);
   },
   selectRange(from, length) {
     const max = view.state.doc.length;

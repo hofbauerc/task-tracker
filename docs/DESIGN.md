@@ -139,6 +139,16 @@ badge on the Tasks rail item. No notifications, no tray.
 - `Depends:` lists the Qt system libraries, with t64 alternatives
   (e.g. `libasound2t64 | libasound2`) for 24.04+.
 
+## Visual design
+
+- Design tokens (light + dark) in `theme.py` drive a generated Qt stylesheet and
+  are passed to the editor as CSS variables, so the whole window is one theme.
+- Bundled **Inter** variable font (SIL OFL, `resources/fonts/`), indigo accent,
+  rounded controls, custom-painted list rows with status glyphs and deadline chips,
+  hand-drawn SVG line icons.
+- Sidebar with section navigation, overdue badge and a dark-mode toggle
+  (`Ctrl+Shift+L`); *View → Theme* also offers "System".
+
 ## Defaults
 
 English UI, ISO dates, week starts Monday, no spell check, tests with pytest

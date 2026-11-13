@@ -73,12 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyle("Fusion")
     app.setDesktopFileName("task-tracker")
 
+    from . import theme
     from .icons import app_icon
     from .main_window import MainWindow
     from .vault import Vault
 
     app.setWindowIcon(app_icon())
     settings = QSettings()
+    theme.apply(theme.is_dark(str(settings.value("theme", "system"))))
 
     if args.vault:
         vault_path = Path(args.vault).expanduser()
