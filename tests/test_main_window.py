@@ -191,3 +191,32 @@ def test_notes_pinned_first(qtbot, window):
     window.refresh_views()
     assert window.notes_list.list.item(0).text() == "📌 Alpha"
     assert window.rail.currentRow() == NOTES
+
+
+def test_ctrl_v_screenshot_end_to_end(qtbot, window):
+    from PySide6.QtGui import QColor, QGuiApplication, QImage
+
+    note = window.new_item(Kind.DAILY, "Paste test")
+    window.editor.focus_editor()
+    qtbot.wait(300)
+    img = QImage(30, 20, QImage.Format.Format_RGB32)
+    img.fill(QColor("green"))
+    QGuiApplication.clipboard().setImage(img)
+    target = window.focusWidget()
+    assert target is not None and window.editor.isAncestorOf(target)
+    qtbot.keyClick(target, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+    qtbot.waitUntil(lambda: "![](../../attachments/" in note.body, timeout=5000)
+    rel = note.body.strip()[4:-1]
+    assert (note.path.parent / rel).resolve().is_file()
+    qtbot.waitUntil(
+        lambda: (
+            run_js(
+                qtbot,
+                window.editor,
+                "(() => { const i = document.querySelector('.cm-images img');"
+                " return i && i.complete && i.naturalWidth; })()",
+            )
+            == 30
+        ),
+        timeout=5000,
+    )
