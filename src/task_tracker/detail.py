@@ -125,12 +125,12 @@ class DeadlineButton(QToolButton):
 
 
 class HoldToDeleteButton(QToolButton):
-    """Trash button that must be held down: a red ring fills, then `confirmed` fires."""
+    """Trash button that must be held down (1 s): a red ring fills, then `confirmed` fires."""
 
     confirmed = Signal()
-    HOLD_MS = 3000
+    HOLD_MS = 1000
     REWIND_MS = 250
-    HINT = "Hold for 3 seconds to move to trash"
+    HINT = "Hold for 1 second to move to trash"
 
     def __init__(self, parent=None):
         super().__init__(parent)
