@@ -276,3 +276,10 @@ def test_front_matter_body_roundtrip(vault):
 
     for body in ("", "x", "x\n", "\nstarts blank\n", "\n\ntwo blanks"):
         assert parse_front_matter(dump_front_matter({"title": "t"}, body)) == ({"title": "t"}, body)
+
+
+def test_checklist_progress(vault):
+    t = vault.create(Kind.TASK, "T", now=NOW)
+    assert t.checklist == (0, 0)
+    t.body = "- [x] a\n- [ ] b\n  * [X] nested\n1. [ ] numbered\nnot - [ ] inline\n"
+    assert t.checklist == (2, 4)

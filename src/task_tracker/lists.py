@@ -6,7 +6,7 @@ import html
 from collections import defaultdict
 from datetime import date, datetime
 
-from PySide6.QtCore import QDate, QModelIndex, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QMimeData, QModelIndex, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -34,6 +34,7 @@ from .icons import icon, paint_status
 from .search import HL_END, HL_START, full_text_search
 from .vault import Item, Kind, Vault
 
+TASK_MIME = "application/x-task-tracker-task"
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 2  # group name on header rows
 ROW_ROLE = Qt.ItemDataRole.UserRole + 3  # dict with display data
@@ -196,6 +197,21 @@ class TaskDelegate(QStyledItemDelegate):
             else:
                 fg, bg = t.muted, t.hover
             right = paint_chip(p, right, cy, text, fg, bg, option.font) - 6
+        checked, total = task.checklist
+        if total and not done:
+            complete = checked == total
+            right = (
+                paint_chip(
+                    p,
+                    right,
+                    cy,
+                    f"✓ {checked}/{total}",
+                    t.success if complete else t.muted,
+                    t.success_soft if complete else None,
+                    option.font,
+                )
+                - 4
+            )
         if task.project and self.show_project:
             f = _font(option.font, 0.85)
             fm = QFontMetrics(f)
@@ -379,11 +395,30 @@ class _GroupTree(QTreeWidget):
             item.setExpanded(not item.isExpanded())
 
 
+class _TaskTree(_GroupTree):
+    """Task rows can be dragged onto a project (or the Inbox) in the sidebar."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+
+    def mimeTypes(self):  # noqa: N802
+        return [TASK_MIME]
+
+    def mimeData(self, items):  # noqa: N802
+        paths = [str(i.data(0, ITEM_ROLE).path) for i in items if i.data(0, ITEM_ROLE)]
+        mime = QMimeData()
+        mime.setData(TASK_MIME, "\n".join(paths).encode())
+        mime.setText("\n".join(i.text(0) for i in items))
+        return mime
+
+
 def _header_item(text: str, group, count: int | None = None) -> QTreeWidgetItem:
     head = QTreeWidgetItem([text])
     head.setData(0, GROUP_ROLE, group)
     head.setData(0, ROW_ROLE, count)
-    head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+    head.setFlags(Qt.ItemFlag.ItemIsEnabled)  # not selectable, not draggable
     return head
 
 
@@ -414,7 +449,7 @@ class TaskList(_ListBase):
         )
         self.show_all_done.toggled.connect(self.refresh)
 
-        self.tree = _GroupTree()
+        self.tree = _TaskTree()
         self.delegate = TaskDelegate(lambda: self.today_fn(), self.tree)
         self.tree.setItemDelegate(self.delegate)
         self.tree.itemSelectionChanged.connect(self._on_selection)

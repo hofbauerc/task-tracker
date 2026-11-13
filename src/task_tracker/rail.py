@@ -6,7 +6,7 @@ import zlib
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -63,9 +63,15 @@ class ProjectInfo:
     overdue: int
 
 
+TASK_MIME = "application/x-task-tracker-task"
+
+
 class RailButton(QToolButton):
+    taskDropped = Signal(list)  # task file paths dropped on this button
+
     def __init__(self, text: str, icon_name: str | None, parent=None):
         super().__init__(parent)
+        self._drop_hover = False
         self.setObjectName("RailButton")
         self.setText(text)
         self.icon_name = icon_name
@@ -90,6 +96,30 @@ class RailButton(QToolButton):
         )
         self.setIcon(ic)
 
+    # ---- drop target (projects and Inbox)
+    def enable_task_drops(self) -> None:
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, e):  # noqa: N802
+        if e.mimeData().hasFormat(TASK_MIME):
+            e.acceptProposedAction()
+            self._drop_hover = True
+            self.update()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):  # noqa: N802
+        self._drop_hover = False
+        self.update()
+
+    def dropEvent(self, e):  # noqa: N802
+        self._drop_hover = False
+        self.update()
+        if e.mimeData().hasFormat(TASK_MIME):
+            paths = bytes(e.mimeData().data(TASK_MIME)).decode().split("\n")
+            e.acceptProposedAction()
+            self.taskDropped.emit([p for p in paths if p])
+
     def set_badge(self, n: int, danger: bool = True) -> None:
         if (n, danger) != (self.badge, self.badge_danger):
             self.badge, self.badge_danger = n, danger
@@ -97,9 +127,16 @@ class RailButton(QToolButton):
 
     def paintEvent(self, event):  # noqa: N802
         super().paintEvent(event)
+        t = theme.current()
+        if self._drop_hover:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor(t.accent), 2, Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+            p.end()
         if not self.badge:
             return
-        t = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = QFont(self.font())
@@ -126,6 +163,7 @@ class Rail(QWidget):
     newProjectRequested = Signal()
     renameProjectRequested = Signal(str)
     deleteProjectRequested = Signal(str)
+    tasksDropped = Signal(list, str)  # task paths, target project ("" = Inbox)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -159,6 +197,8 @@ class Rail(QWidget):
 
         self.all_button = self._add_button(lay, "All tasks", "tasks", 0, (TASKS, None))
         self.inbox_button = self._add_button(lay, "Inbox", "inbox", 1, (TASKS, ""))
+        self.inbox_button.enable_task_drops()
+        self.inbox_button.taskDropped.connect(lambda paths: self.tasksDropped.emit(paths, ""))
         self.daily_button = self._add_button(lay, "Daily notes", "daily", 2, (DAILY, None))
         self.notes_button = self._add_button(lay, "Notes", "notes", 3, (NOTES, None))
         self.search_button = self._add_button(lay, "Search", "search", 4, (SEARCH, None))
@@ -281,6 +321,10 @@ class Rail(QWidget):
                 b.setCheckable(True)
                 b.setIcon(dot_icon(project_color(info.name)))
                 b.setIconSize(QSize(14, 14))
+                b.enable_task_drops()
+                b.taskDropped.connect(
+                    lambda paths, name=info.name: self.tasksDropped.emit(paths, name)
+                )
                 b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 b.customContextMenuRequested.connect(
                     lambda pos, name=info.name, btn=b: self._project_menu(name, btn, pos)

@@ -352,3 +352,46 @@ def test_undo_delete(qtbot, window):
     assert restored is not None and restored.body == "keep me\n"
     assert (window.vault.root / "tasks/oops.md").exists()
     assert window.current is restored
+
+
+def test_drag_task_onto_project(qtbot, window):
+    from PySide6.QtCore import QMimeData, QPointF
+    from PySide6.QtGui import QDropEvent
+
+    from task_tracker.lists import TASK_MIME
+
+    window.vault.create_project("Calibration")
+    task = window.vault.create(Kind.TASK, "Loose")
+    window.refresh_views()
+    tree = window.task_list.tree
+    row = tree.topLevelItem(0).child(0)
+    mime = tree.mimeData([row])
+    assert mime.hasFormat(TASK_MIME)
+
+    target = window.rail._project_buttons["Calibration"]
+    drop = QDropEvent(
+        QPointF(5, 5),
+        Qt.DropAction.MoveAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    target.dropEvent(drop)
+    assert task.project == "Calibration"
+    assert "project: Calibration" in task.path.read_text()
+    window.toast.action.click()  # undo
+    assert task.project == ""
+    # dropping on Inbox clears the project
+    window.move_tasks([str(task.path)], "Calibration", undo=False)
+    empty = QMimeData()
+    empty.setData(TASK_MIME, str(task.path).encode())
+    window.rail.inbox_button.dropEvent(
+        QDropEvent(
+            QPointF(5, 5),
+            Qt.DropAction.MoveAction,
+            empty,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    assert task.project == ""

@@ -58,6 +58,7 @@ class MainWindow(QMainWindow):
         self.rail.newProjectRequested.connect(self.new_project)
         self.rail.renameProjectRequested.connect(self.rename_project)
         self.rail.deleteProjectRequested.connect(self.delete_project)
+        self.rail.tasksDropped.connect(self.move_tasks)
 
         # ---- lists
         self.task_list = TaskList()
@@ -430,6 +431,33 @@ class MainWindow(QMainWindow):
         if self.task_list.scope == name:
             self.rail.select(TASKS, None)
         self.refresh_views()
+
+    def move_tasks(self, paths: list[str], project: str, undo: bool = True) -> None:
+        """Move tasks to `project` ("" = Inbox), e.g. after a drag onto the sidebar."""
+        moved: list[tuple[Item, str]] = []
+        for raw in paths:
+            task = self.vault.items.get(Path(raw).resolve())
+            if task is None or task.kind is not Kind.TASK or task.project == project:
+                continue
+            moved.append((task, task.project))
+            task.meta["project"] = project or None
+            self.vault.save(task)
+        if not moved:
+            return
+        self.refresh_views()
+        if self.current is not None:
+            self.detail.refresh_fields(self.vault.projects())
+        what = f"“{moved[0][0].title}”" if len(moved) == 1 else f"{len(moved)} tasks"
+        if undo:
+
+            def restore():
+                for task, old in moved:
+                    if self._alive(task):
+                        task.meta["project"] = old or None
+                        self.vault.save(task)
+                self.refresh_views()
+
+            self.toast.show_message(f"Moved {what} to {project or 'Inbox'}", "Undo", restore)
 
     def new_in_section(self) -> None:
         section = self.rail.currentRow()

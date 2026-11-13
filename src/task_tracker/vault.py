@@ -28,6 +28,7 @@ STATUSES = ("todo", "in-progress", "waiting", "done")
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]", re.MULTILINE)
 WIKILINK_RE = re.compile(r"\[\[([^\[\]|#\n]+)(?:[#|][^\[\]\n]*)?\]\]")
 
 
@@ -133,6 +134,12 @@ class Item:
     @property
     def links(self) -> list[str]:
         return extract_links(self.body)
+
+    @property
+    def checklist(self) -> tuple[int, int]:
+        """(checked, total) of Markdown checkboxes in the body."""
+        marks = CHECKBOX_RE.findall(self.body)
+        return sum(m != " " for m in marks), len(marks)
 
     # -- tasks
     @property
