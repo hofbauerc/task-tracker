@@ -40,10 +40,28 @@ inline. Agreed in a design interview on 2026-11-13.
   creates the task inside it. Right-click a project to rename (tasks follow; renaming
   onto an existing name merges) or delete (tasks move to the Inbox, file to `.trash`).
 
+### Archive
+- Tasks: archive toggle in the detail header (`Ctrl+E`) and *Archive done tasks*
+  in the list's `…` menu. Archived tasks (`archived: true`) leave the urgency groups,
+  badges and counts and appear in a collapsed **Archived** group.
+- Projects: right-click → Archive. Archived projects move to a collapsible
+  *Archived* section in the sidebar; their tasks are hidden from All tasks / Inbox
+  but visible inside the project and in search.
+
+### Quick add (`Ctrl+Space`, also from the top-bar menu)
+- One line: `Fix export #Calibration !fri`. `#project` matches known names (spaces
+  allowed), `#"quoted name"`, or creates a new project. `!today`, `!tomorrow`, `!fri`,
+  `!nextweek`, `!+3d`, `!2w`, `!20.11.`, `!20.11.2026`, `!11-20`, `!2026-11-20`.
+- Enter adds and keeps the dialog open; Ctrl+Enter adds and opens the task.
+
 ### Daily notes
 - Many per day, each with a title. **New note** creates one dated now, cursor
   in the title field.
 - `Ctrl+Shift+T` inserts the current time anywhere (all editors).
+- Templates in `templates/*.md` (seeded: Standup, Meeting) with `{{date}}`, `{{time}}`,
+  `{{weekday}}`, `{{yesterday}}`, `{{cursor}}`. The daily `+` is a split button
+  (click = default template or blank; arrow = pick / edit / new template). A
+  template can be marked as default.
 
 ### Pages
 - Undated titled documents. Flat list: pinned first, then by last edit.
@@ -92,6 +110,12 @@ Initial scope …
   image files → copied into attachments keeping their format; otherwise plain
   text. **Drag & drop** of image files → copied into attachments. Each image
   gets its own `![](…)` line. No recompression.
+- Any other file pasted or dropped (videos, PDFs, documents…) is copied into
+  attachments keeping its name; videos embed as `![](x.webm)` with an inline player
+  (H.264 MP4 is not decodable by QtWebEngine's open codecs → "open in player"
+  fallback), other files become `[name](…)` links rendered as clickable file chips.
+  File-manager drops are handled in Qt so large files never go through JavaScript.
+  Links are relative and URL-encoded.
 - Removing an image link never deletes the file (*Tools → Clean unused
   attachments* is a later feature).
 - `[[wikilinks]]` by title with autocomplete on `[[`; `Ctrl+Click` opens the
@@ -120,6 +144,9 @@ Three panes:
 - `Ctrl+N` new item in current section, `Ctrl+T` new task, `Ctrl+Shift+D`
   new daily note.
 - Renaming an item offers to update `[[links]]` that point to it.
+- Task rows show checklist progress (`✓ 2/5`) and can be dragged onto a project or
+  the Inbox in the sidebar.
+- Deleting is a 1-second hold on the trash button; a toast offers **Undo**.
 - **Delete** asks for confirmation and moves the file to `<vault>/.trash/`.
 
 ## Search
@@ -129,10 +156,12 @@ Three panes:
   results with highlighted snippet, type filter and optional date range;
   opening a result scrolls to the match.
 
-## Deadlines
+## Deadlines & top bar
 
-Visual only: red overdue items, highlighted Today / This week groups, overdue
-badge on the Tasks rail item. No notifications, no tray.
+Red overdue items, highlighted Today / This week groups, overdue badges. On desktops
+with a tray/AppIndicator area (Ubuntu's top bar) the app shows an icon with the
+overdue count and a menu of overdue / today / this-week tasks, Quick add, Open and
+Quit; closing the window keeps it running there (toggle under *View*).
 
 ## Packaging
 
@@ -166,6 +195,5 @@ and pytest-qt (under Xvfb).
 
 ## Out of scope for v1
 
-Video embeds (planned next, same mechanism as images), notifications/tray,
-priorities, recurrence, tags, OCR of images, git auto-commit, attachment cleanup
-tool, tabs/multiple windows.
+Desktop notifications, priorities, recurrence, tags, OCR of images, git auto-commit, attachment cleanup
+tool, tabs/multiple windows, Today view, weekly report export.
