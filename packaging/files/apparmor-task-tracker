@@ -1,0 +1,10 @@
+# Allow QtWebEngine's Chromium sandbox to create user namespaces on Ubuntu 23.10+
+# (kernel.apparmor_restrict_unprivileged_userns=1). Same approach as Chrome/VS Code.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile task-tracker /opt/task-tracker/** flags=(unconfined) {
+  userns,
+
+  include if exists <local/task-tracker>
+}

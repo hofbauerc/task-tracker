@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     QCoreApplication.setOrganizationName("task-tracker")
     QCoreApplication.setApplicationName("Task Tracker")
-    app = QApplication([sys.argv[0], *qt_args])
+    app = QApplication(["task-tracker", *qt_args])  # argv[0] -> X11 WM_CLASS instance
     app.setStyle("Fusion")
     app.setDesktopFileName("task-tracker")
 

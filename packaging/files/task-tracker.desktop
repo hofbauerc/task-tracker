@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Task Tracker
+GenericName=Task Tracker
+Comment=Tasks with deadlines, daily notes and pages in Markdown
+Exec=task-tracker
+Icon=task-tracker
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=tasks;todo;notes;journal;markdown;
+StartupWMClass=task-tracker
