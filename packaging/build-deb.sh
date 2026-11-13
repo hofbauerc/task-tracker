@@ -19,7 +19,14 @@ WORK="$OUT/work"
 ROOT="$WORK/root"
 PY_VERSION="${PY_VERSION:-3.12}"
 
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/pyproject.toml" | head -1)"
+BASE_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/pyproject.toml" | head -1)"
+# Every build gets a newer Debian version (base+timestamp), so installing a fresh
+# build over an older one is a normal upgrade. RELEASE=1 builds the plain version.
+if [[ "${RELEASE:-0}" == "1" ]]; then
+    VERSION="$BASE_VERSION"
+else
+    VERSION="${BASE_VERSION}+$(date +%Y%m%d%H%M)"
+fi
 ARCH="amd64"
 DEB="$OUT/task-tracker_${VERSION}_${ARCH}.deb"
 
@@ -140,4 +147,7 @@ chmod 755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/postrm"
 echo "==> dpkg-deb"
 rm -f "$DEB"
 dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$DEB" >/dev/null
+# keep only the newest build, plus a stable name for the install command
+find "$OUT" -maxdepth 1 -name 'task-tracker_*_amd64.deb' ! -name "$(basename "$DEB")" -delete
+ln -sf "$(basename "$DEB")" "$OUT/task-tracker_latest_amd64.deb"
 echo "==> Done: $DEB ($(du -h "$DEB" | cut -f1), installed ~$((SIZE_KB / 1024)) MB)"
