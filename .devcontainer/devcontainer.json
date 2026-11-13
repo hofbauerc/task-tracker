@@ -15,11 +15,16 @@
   "updateRemoteUserUID": true,
 
   // Allow local (same-uid) clients, i.e. this container, to use the host X server.
-  "initializeCommand": "xhost +SI:localuser:$(id -un) >/dev/null 2>&1 || true",
+  // Also make sure the host vault folder exists before it is bind-mounted.
+  "initializeCommand": "mkdir -p \"$HOME/TaskTracker\"; xhost +SI:localuser:$(id -un) >/dev/null 2>&1 || true",
 
   "runArgs": [
     // Shared memory for Qt's MIT-SHM X11 extension and Chromium-based QtWebEngine
-    "--ipc=host"
+    "--ipc=host",
+    // Public DNS: Docker otherwise copies the Wi-Fi/ISP resolvers from the host,
+    // which are unreachable through the company's full-tunnel VPN.
+    "--dns=1.1.1.1",
+    "--dns=8.8.8.8"
   ],
 
   "mounts": [
@@ -28,6 +33,8 @@
     // Claude Code: reuse host login, settings and memory
     "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind",
     "source=${localEnv:HOME}/.claude.json,target=/home/vscode/.claude.json,type=bind",
+    // Task Tracker vault on the host (same folder the installed .deb app uses)
+    "source=${localEnv:HOME}/TaskTracker,target=/home/vscode/TaskTracker,type=bind",
     // Persist the uv download cache across rebuilds
     "source=task-tracker-uv-cache,target=/home/vscode/.cache/uv,type=volume"
   ],
