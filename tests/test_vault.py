@@ -283,3 +283,21 @@ def test_checklist_progress(vault):
     assert t.checklist == (0, 0)
     t.body = "- [x] a\n- [ ] b\n  * [X] nested\n1. [ ] numbered\nnot - [ ] inline\n"
     assert t.checklist == (2, 4)
+
+
+# ------------------------------------------------------------------ templates
+
+
+def test_starter_templates_and_exclusion(vault):
+    from task_tracker.vault import render_template
+
+    titles = [t.title for t in (vault.scan() or vault.templates())]
+    assert titles == ["Meeting", "Standup"]
+    assert all(t.kind is Kind.TEMPLATE for t in vault.templates())
+    assert vault.all_items() == []  # templates are not regular items
+    assert vault.resolve("Standup") is None
+    text, cursor = render_template("{{weekday}} {{date}}\n- {{cursor}}x", NOW)
+    assert text == "Friday 2026-11-13\n- x" and text[cursor] == "x"
+    vault.set_default_template(vault.templates()[1])
+    assert vault.default_template().title == "Standup"
+    assert "default: true" in vault.templates()[1].path.read_text()

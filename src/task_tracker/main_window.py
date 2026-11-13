@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QSettings, Qt, QTimer
@@ -27,11 +27,24 @@ from .rail import ProjectInfo, Rail
 from .switcher import QuickSwitcher
 from .tasks import add_update_section, is_overdue, overdue_count
 from .toast import Toast
-from .vault import DAILY_DIR, NOTES_DIR, PROJECTS_DIR, TASKS_DIR, Item, Kind, Vault
+from .vault import (
+    DAILY_DIR,
+    ITEM_DIRS,
+    PROJECTS_DIR,
+    Item,
+    Kind,
+    Vault,
+    render_template,
+)
 
 TASKS, DAILY, NOTES, SEARCH = range(4)
-SECTION_FOR_KIND = {Kind.TASK: TASKS, Kind.DAILY: DAILY, Kind.PAGE: NOTES}
-DEFAULT_TITLES = {Kind.TASK: "New task", Kind.DAILY: "New note", Kind.PAGE: "New page"}
+SECTION_FOR_KIND = {Kind.TASK: TASKS, Kind.DAILY: DAILY, Kind.PAGE: NOTES, Kind.TEMPLATE: DAILY}
+DEFAULT_TITLES = {
+    Kind.TASK: "New task",
+    Kind.DAILY: "New note",
+    Kind.PAGE: "New page",
+    Kind.TEMPLATE: "New template",
+}
 
 
 class MainWindow(QMainWindow):
@@ -74,6 +87,9 @@ class MainWindow(QMainWindow):
             lst.itemActivated.connect(lambda item: self.open_item(item))
         self.task_list.newRequested.connect(lambda: self.new_item(Kind.TASK))
         self.daily_list.newRequested.connect(lambda: self.new_item(Kind.DAILY))
+        self.daily_list.newFromTemplate.connect(self.new_daily)
+        self.daily_list.editTemplate.connect(lambda tpl: self.open_item(tpl))
+        self.daily_list.newTemplate.connect(lambda: self.new_item(Kind.TEMPLATE))
         self.notes_list.newRequested.connect(lambda: self.new_item(Kind.PAGE))
         self.search_view.hitActivated.connect(self._open_hit)
 
@@ -85,6 +101,7 @@ class MainWindow(QMainWindow):
         self.editor.linkActivated.connect(self._on_link)
         self.detail.metaChanged.connect(self._on_meta)
         self.detail.titleEditFinished.connect(self._on_title_finished)
+        self.detail.defaultTemplateToggled.connect(self._on_default_template)
         self.detail.deleteRequested.connect(lambda item: self.delete_item(item, confirm=False))
         self.detail.addUpdateRequested.connect(self.add_update)
         self.detail.openItemRequested.connect(lambda item: self.open_item(item))
@@ -378,7 +395,32 @@ class MainWindow(QMainWindow):
             self.open_item(dlg.chosen, focus=True)
 
     # ================================================================== create / delete
+    def new_daily(self, template: Item | None = None) -> Item:
+        """New daily note, optionally filled from a template."""
+        if template is None:
+            return self._new_item(Kind.DAILY, None)
+        now = datetime.now()
+        title, _ = render_template(str(template.meta.get("note_title") or template.title), now)
+        body, cursor = render_template(template.body, now)
+        item = self.vault.create(Kind.DAILY, title.strip() or "New note", now=now)
+        item.body = body
+        self.vault.save(item)
+        self.refresh_views()
+        self._reset_watches()
+        self.open_item(item, cursor=cursor if cursor is not None else len(body))
+        self.detail.focus_title()  # Enter jumps into the text at {{cursor}}
+        return item
+
+    def _on_default_template(self, template: Item, on: bool) -> None:
+        self.vault.set_default_template(template if on else None)
+        self.refresh_views()
+
     def new_item(self, kind: Kind, title: str | None = None) -> Item:
+        if kind is Kind.DAILY and title is None:
+            return self.new_daily(self.vault.default_template())
+        return self._new_item(kind, title)
+
+    def _new_item(self, kind: Kind, title: str | None = None) -> Item:
         meta = {}
         if kind is Kind.TASK and self.task_list.scope:
             meta["project"] = self.task_list.scope  # new task lands in the open project
@@ -615,8 +657,8 @@ class MainWindow(QMainWindow):
     # ================================================================== file watching
     def _reset_watches(self) -> None:
         root = self.vault.root
-        dirs = [root / TASKS_DIR, root / NOTES_DIR, root / DAILY_DIR, root / PROJECTS_DIR]
-        if dirs[2].is_dir():
+        dirs = [root / d for d in ITEM_DIRS] + [root / PROJECTS_DIR]
+        if (root / DAILY_DIR).is_dir():
             dirs += [p for p in (root / DAILY_DIR).iterdir() if p.is_dir()]
         wanted = {str(p) for p in dirs if p.is_dir()} | {str(p) for p in self.vault.items}
         have = set(self.watcher.directories()) | set(self.watcher.files())
@@ -627,7 +669,7 @@ class MainWindow(QMainWindow):
 
     def _disk_files(self) -> set[Path]:
         out = set()
-        for sub in (TASKS_DIR, DAILY_DIR, NOTES_DIR):
+        for sub in ITEM_DIRS:
             base = self.vault.root / sub
             if base.is_dir():
                 out |= {p.resolve() for p in base.rglob("*.md") if self.vault.kind_for_path(p)}

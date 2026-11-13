@@ -337,6 +337,10 @@ QToolButton {{ border: none; border-radius: 7px; padding: 5px; background: trans
 QToolButton:hover {{ background: {t.hover}; }}
 QToolButton:checked {{ background: {t.accent_soft}; color: {t.accent_text}; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
+#SplitButton {{ padding-right: 18px; }}
+#SplitButton::menu-button {{ border: none; width: 16px; border-radius: 6px; }}
+#SplitButton::menu-button:hover {{ background: {t.border}; }}
+#SplitButton::menu-arrow {{ image: url({chevron}); width: 10px; height: 10px; }}
 #IconButton {{ padding: 6px; }}
 #DangerButton:hover {{ background: {t.danger_soft}; }}
 #Disclosure {{ color: {t.muted}; font-weight: 600; font-size: 8.5pt; padding: 4px 6px; }}

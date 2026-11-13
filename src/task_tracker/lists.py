@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -40,7 +41,7 @@ GROUP_ROLE = Qt.ItemDataRole.UserRole + 2  # group name on header rows
 ROW_ROLE = Qt.ItemDataRole.UserRole + 3  # dict with display data
 
 
-KIND_NAMES = {Kind.TASK: "Task", Kind.DAILY: "Daily", Kind.PAGE: "Note"}
+KIND_NAMES = {Kind.TASK: "Task", Kind.DAILY: "Daily", Kind.PAGE: "Note", Kind.TEMPLATE: "Template"}
 
 
 def format_due(d: date, today: date) -> str:
@@ -547,8 +548,17 @@ class TaskList(_ListBase):
 
 
 class DailyList(_ListBase):
+    newFromTemplate = Signal(object)  # template Item, or None for a blank note
+    editTemplate = Signal(object)
+    newTemplate = Signal()
+
     def __init__(self, parent=None):
         super().__init__("Daily notes", "New daily note (Ctrl+Shift+D)", parent)
+        self.new_btn.setObjectName("SplitButton")
+        self.new_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.template_menu = QMenu(self.new_btn)
+        self.new_btn.setMenu(self.template_menu)
+        self._menu_key = None
         self.calendar = QCalendarWidget()
         self.calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
         self.calendar.setGridVisible(False)
@@ -571,9 +581,39 @@ class DailyList(_ListBase):
         self.lay.addWidget(self.tree, 1)
         self._day_items: dict[date, QTreeWidgetItem] = {}
 
+    def _rebuild_template_menu(self) -> None:
+        templates = self.vault.templates()
+        default = self.vault.default_template()
+        key = tuple((tpl.title, tpl is default) for tpl in templates)
+        if key == self._menu_key:
+            return
+        self._menu_key = key
+        m = self.template_menu
+        m.clear()
+        blank = m.addAction("Blank note" + ("" if default else "   (default)"))
+        blank.triggered.connect(lambda: self.newFromTemplate.emit(None))
+        if templates:
+            m.addSeparator()
+            for tpl in templates:
+                label = tpl.title + ("   (default)" if tpl is default else "")
+                m.addAction(icon("notes"), label).triggered.connect(
+                    lambda _=False, t=tpl: self.newFromTemplate.emit(t)
+                )
+        m.addSeparator()
+        edit = m.addMenu("Edit template")
+        edit.setEnabled(bool(templates))
+        for tpl in templates:
+            edit.addAction(tpl.title).triggered.connect(
+                lambda _=False, t=tpl: self.editTemplate.emit(t)
+            )
+        m.addAction("New template…").triggered.connect(self.newTemplate)
+        name = default.title if default else "blank"
+        self.new_btn.setToolTip(f"New daily note ({name}) — Ctrl+Shift+D\nArrow: choose a template")
+
     def refresh(self) -> None:
         if self.vault is None:
             return
+        self._rebuild_template_menu()
         t = theme.current()
         by_day: dict[date, list[Item]] = defaultdict(list)
         for note in self.vault.of_kind(Kind.DAILY):

@@ -415,3 +415,20 @@ def test_quick_add_creates_task(qtbot, window):
     t2 = window.vault.resolve("Thesis outline")
     assert t2.project == "Thesis" and "Thesis" in window.vault.project_files
     assert window.current is t2
+
+
+def test_daily_from_template(qtbot, window):
+    standup = next(t for t in window.vault.templates() if t.title == "Standup")
+    note = window.new_daily(standup)
+    assert note.kind is Kind.DAILY and note.title == "Standup"
+    assert note.body.startswith("## Yesterday\n- \n\n## Today")
+    assert "{{" not in note.body
+    # default template drives Ctrl+Shift+D / "+"
+    window._on_default_template(standup, True)
+    second = window.new_item(Kind.DAILY)
+    assert second.title.startswith("Standup") and "## Blockers" in second.body
+    window._on_default_template(standup, False)
+    blank = window.new_item(Kind.DAILY)
+    assert blank.body == ""
+    labels = [a.text() for a in window.daily_list.template_menu.actions() if a.text()]
+    assert labels[:3] == ["Blank note   (default)", "Meeting", "Standup"]

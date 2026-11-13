@@ -18,6 +18,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCalendarWidget,
+    QCheckBox,
     QComboBox,
     QDateTimeEdit,
     QHBoxLayout,
@@ -221,6 +222,7 @@ class DetailPane(QStackedWidget):
     metaChanged = Signal(object)  # item
     titleEditFinished = Signal(object, str)  # item, title before editing
     deleteRequested = Signal(object)
+    defaultTemplateToggled = Signal(object, bool)  # template item, on
     addUpdateRequested = Signal()
     openItemRequested = Signal(object)
 
@@ -313,9 +315,13 @@ class DetailPane(QStackedWidget):
         self.created.calendarWidget().setFirstDayOfWeek(Qt.DayOfWeek.Monday)
         self.created.dateTimeChanged.connect(self._on_created)
 
+        # template chip
+        self.default_template = QCheckBox("Default for new daily notes")
+        self.default_template.toggled.connect(self._on_default_template)
+
         meta = QHBoxLayout()
         meta.setSpacing(6)
-        for w in (self.status, self.deadline, self.project, self.created):
+        for w in (self.status, self.deadline, self.project, self.created, self.default_template):
             meta.addWidget(w)
         meta.addStretch(1)
 
@@ -381,7 +387,15 @@ class DetailPane(QStackedWidget):
         item = self.item
         if item is None:
             return
-        widgets = (self.title, self.status, self.deadline, self.project, self.created, self.pinned)
+        widgets = (
+            self.title,
+            self.status,
+            self.deadline,
+            self.project,
+            self.created,
+            self.pinned,
+            self.default_template,
+        )
         for w in widgets:
             w.blockSignals(True)
         if not self.title.hasFocus():
@@ -391,6 +405,10 @@ class DetailPane(QStackedWidget):
             w.setVisible(is_task)
         self.created.setVisible(is_daily)
         self.pinned.setVisible(is_page)
+        is_template = item.kind is Kind.TEMPLATE
+        self.default_template.setVisible(is_template)
+        if is_template:
+            self.default_template.setChecked(bool(item.meta.get("default")))
         self.kind_label.setText(KIND_NAMES[item.kind].upper())
         if is_task:
             self.status.setCurrentIndex(STATUSES.index(item.status))
@@ -486,6 +504,10 @@ class DetailPane(QStackedWidget):
         py: datetime = dt.toPython()
         self.item.meta["created"] = format_datetime(py)
         self._changed()
+
+    def _on_default_template(self, on: bool) -> None:
+        if self.item is not None:
+            self.defaultTemplateToggled.emit(self.item, on)
 
     def _on_pinned(self, on: bool) -> None:
         if self.item is None:

@@ -11,7 +11,7 @@ import re
 import shutil
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 
@@ -21,6 +21,7 @@ TASKS_DIR = "tasks"
 DAILY_DIR = "daily"
 NOTES_DIR = "notes"
 PROJECTS_DIR = "projects"
+TEMPLATES_DIR = "templates"
 ATTACHMENTS_DIR = "attachments"
 TRASH_DIR = ".trash"
 
@@ -32,10 +33,63 @@ CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]", re.MULTILINE)
 WIKILINK_RE = re.compile(r"\[\[([^\[\]|#\n]+)(?:[#|][^\[\]\n]*)?\]\]")
 
 
+ITEM_DIRS = ("tasks", "daily", "notes", "templates")
+
+STARTER_TEMPLATES = {
+    "standup.md": """---
+title: Standup
+note_title: Standup
+---
+
+## Yesterday
+- {{cursor}}
+
+## Today
+- 
+
+## Blockers
+- 
+""",
+    "meeting.md": """---
+title: Meeting
+note_title: Meeting
+---
+
+**Attendees:** {{cursor}}
+
+## Agenda
+- 
+
+## Notes
+- 
+
+## Action items
+- [ ] 
+""",
+}
+
+
+def render_template(text: str, now: datetime) -> tuple[str, int | None]:
+    """Fill {{date}}, {{time}}, {{weekday}}, {{yesterday}}; returns (text, cursor offset)."""
+    values = {
+        "date": now.strftime("%Y-%m-%d"),
+        "time": now.strftime("%H:%M"),
+        "weekday": now.strftime("%A"),
+        "yesterday": (now - timedelta(days=1)).strftime("%Y-%m-%d"),
+    }
+    for key, value in values.items():
+        text = text.replace("{{" + key + "}}", value)
+    cursor = text.find("{{cursor}}")
+    if cursor == -1:
+        return text, None
+    return text.replace("{{cursor}}", "", 1), cursor
+
+
 class Kind(Enum):
     TASK = "task"
     DAILY = "daily"
     PAGE = "page"
+    TEMPLATE = "template"  # daily-note templates; not listed, searched or linked
 
 
 # --------------------------------------------------------------------------- helpers
@@ -195,6 +249,11 @@ class Vault:
     def ensure_structure(self) -> None:
         for d in (TASKS_DIR, DAILY_DIR, NOTES_DIR, PROJECTS_DIR, ATTACHMENTS_DIR):
             (self.root / d).mkdir(parents=True, exist_ok=True)
+        templates = self.root / TEMPLATES_DIR
+        if not templates.exists():  # first time: seed two starter templates
+            templates.mkdir(parents=True)
+            for name, text in STARTER_TEMPLATES.items():
+                (templates / name).write_text(text, encoding="utf-8")
 
     def kind_for_path(self, path: Path) -> Kind | None:
         try:
@@ -210,11 +269,13 @@ class Vault:
             return Kind.PAGE
         if top == DAILY_DIR and len(rel.parts) >= 2:
             return Kind.DAILY
+        if top == TEMPLATES_DIR and len(rel.parts) == 2:
+            return Kind.TEMPLATE
         return None
 
     def scan(self) -> None:
         self.items.clear()
-        for sub in (TASKS_DIR, DAILY_DIR, NOTES_DIR):
+        for sub in ITEM_DIRS:
             base = self.root / sub
             if not base.is_dir():
                 continue
@@ -258,7 +319,21 @@ class Vault:
         return [i for i in self.items.values() if i.kind is kind]
 
     def all_items(self) -> list[Item]:
-        return list(self.items.values())
+        """Tasks, daily notes and pages (templates are excluded)."""
+        return [i for i in self.items.values() if i.kind is not Kind.TEMPLATE]
+
+    def templates(self) -> list[Item]:
+        return sorted(self.of_kind(Kind.TEMPLATE), key=lambda t: t.title.lower())
+
+    def default_template(self) -> Item | None:
+        return next((t for t in self.templates() if t.meta.get("default")), None)
+
+    def set_default_template(self, template: Item | None) -> None:
+        for t in self.templates():
+            want = t is template
+            if bool(t.meta.get("default")) != want:
+                t.meta["default"] = True if want else None
+                self._write(t)
 
     def projects(self) -> list[str]:
         """All project names: those with a project file plus any used by a task."""
@@ -327,7 +402,7 @@ class Vault:
         """Find an item by title (case-insensitive). Tasks win over pages over daily."""
         key = title.strip().lower()
         order = {Kind.TASK: 0, Kind.PAGE: 1, Kind.DAILY: 2}
-        hits = [i for i in self.items.values() if i.title.lower() == key]
+        hits = [i for i in self.all_items() if i.title.lower() == key]
         hits.sort(key=lambda i: (order[i.kind], -i.created.timestamp()))
         return hits[0] if hits else None
 
@@ -335,7 +410,7 @@ class Vault:
         """Items linking to `target` by title, each with a one-line snippet."""
         key = target.title.lower()
         out = []
-        for item in self.items.values():
+        for item in self.all_items():
             if item is target:
                 continue
             for m in WIKILINK_RE.finditer(item.body):
@@ -359,6 +434,8 @@ class Vault:
             return self.root / TASKS_DIR / f"{slug}.md"
         if kind is Kind.PAGE:
             return self.root / NOTES_DIR / f"{slug}.md"
+        if kind is Kind.TEMPLATE:
+            return self.root / TEMPLATES_DIR / f"{slug}.md"
         stamp = created.strftime("%Y-%m-%d_%H%M")
         return self.root / DAILY_DIR / f"{created:%Y}" / f"{stamp}_{slug}.md"
 
