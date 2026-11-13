@@ -310,3 +310,31 @@ def test_project_badges(qtbot, window):
     window.refresh_views()
     button = window.rail._project_buttons["P"]
     assert (button.badge, button.badge_danger) == (1, True)  # overdue wins
+
+
+# ------------------------------------------------------------------ hold to delete
+
+
+def test_hold_to_delete(qtbot, window, monkeypatch):
+    from task_tracker.detail import HoldToDeleteButton
+
+    monkeypatch.setattr(HoldToDeleteButton, "HOLD_MS", 300)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(1)))
+    item = window.new_item(Kind.PAGE, "Hold me")
+    btn = window.detail.delete_btn
+
+    # short press: released early -> nothing deleted, ring rewinds
+    qtbot.mousePress(btn, Qt.MouseButton.LeftButton)
+    qtbot.wait(100)
+    qtbot.mouseRelease(btn, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: btn.progress == 0.0, timeout=2000)
+    assert item.path.exists()
+
+    # full hold -> moved to trash, no dialog
+    qtbot.mousePress(btn, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not item.path.exists(), timeout=3000)
+    qtbot.mouseRelease(btn, Qt.MouseButton.LeftButton)
+    assert (window.vault.root / ".trash/notes/hold-me.md").exists()
+    assert window.current is None
+    assert asked == []

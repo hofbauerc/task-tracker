@@ -82,7 +82,7 @@ class MainWindow(QMainWindow):
         self.editor.linkActivated.connect(self._on_link)
         self.detail.metaChanged.connect(self._on_meta)
         self.detail.titleEditFinished.connect(self._on_title_finished)
-        self.detail.deleteRequested.connect(self.delete_item)
+        self.detail.deleteRequested.connect(lambda item: self.delete_item(item, confirm=False))
         self.detail.addUpdateRequested.connect(self.add_update)
         self.detail.openItemRequested.connect(lambda item: self.open_item(item))
 
@@ -434,15 +434,17 @@ class MainWindow(QMainWindow):
         kind = {TASKS: Kind.TASK, NOTES: Kind.PAGE}.get(section, Kind.DAILY)
         self.new_item(kind)
 
-    def delete_item(self, item: Item) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Move to trash",
-            f"Move “{item.title}” to the vault's .trash folder?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+    def delete_item(self, item: Item, confirm: bool = True) -> None:
+        """Move an item to .trash. The detail pane's hold-to-delete button skips `confirm`."""
+        if confirm:
+            answer = QMessageBox.question(
+                self,
+                "Move to trash",
+                f"Move “{item.title}” to the vault's .trash folder?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         self._dirty.discard(item)
         self.vault.delete(item)
         self._back = [i for i in self._back if i is not item]
@@ -452,6 +454,7 @@ class MainWindow(QMainWindow):
             self.editor.set_document(None, "")
             self.detail.show_empty()
         self.refresh_views()
+        self.statusBar().showMessage(f"Moved “{item.title}” to .trash", 5000)
 
     # ================================================================== editing / saving
     def _on_text(self, doc_id: int, text: str) -> None:

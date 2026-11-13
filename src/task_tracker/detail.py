@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from PySide6.QtCore import QDate, QDateTime, QSize, Qt, QTime, Signal
+from PySide6.QtCore import (
+    QDate,
+    QDateTime,
+    QPoint,
+    QRectF,
+    QSize,
+    Qt,
+    QTime,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCalendarWidget,
     QComboBox,
@@ -19,6 +30,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStackedWidget,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
@@ -112,6 +124,99 @@ class DeadlineButton(QToolButton):
         _repolish(self)
 
 
+class HoldToDeleteButton(QToolButton):
+    """Trash button that must be held down: a red ring fills, then `confirmed` fires."""
+
+    confirmed = Signal()
+    HOLD_MS = 3000
+    REWIND_MS = 250
+    HINT = "Hold for 3 seconds to move to trash"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("HoldButton")
+        self.setFixedSize(34, 34)
+        self.setToolTip(self.HINT)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.progress = 0.0
+        self._holding = False
+        self._anim = QVariantAnimation(self)
+        self._anim.valueChanged.connect(self._on_value)
+        self._anim.finished.connect(self._on_finished)
+
+    def _animate(self, target: float, full_ms: int) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self.progress)
+        self._anim.setEndValue(target)
+        self._anim.setDuration(max(1, int(full_ms * abs(target - self.progress))))
+        self._anim.start()
+
+    def _on_value(self, v) -> None:
+        self.progress = float(v)
+        self.update()
+
+    def _on_finished(self) -> None:
+        if self._holding and self.progress >= 1.0:
+            self._holding = False
+            self.progress = 0.0
+            self.update()
+            self.confirmed.emit()
+
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._holding = True
+            self._animate(1.0, self.HOLD_MS)
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton and self._holding:
+            self._holding = False
+            if self.progress < 0.1:  # a plain click: explain the gesture
+                QToolTip.showText(self.mapToGlobal(QPoint(0, self.height() + 4)), self.HINT, self)
+            self._animate(0.0, self.REWIND_MS * 4)
+            e.accept()
+        else:
+            super().mouseReleaseEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self.update()
+        super().leaveEvent(e)
+
+    def paintEvent(self, _event):  # noqa: N802
+        t = theme.current()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        active = self.progress > 0
+        if active or self.underMouse():
+            bg = QColor(t.danger_soft if active else t.hover)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bg)
+            p.drawEllipse(r)
+        if active:
+            # faint full track, then the filling arc from 12 o'clock clockwise
+            ring = r.adjusted(1.5, 1.5, -1.5, -1.5)
+            track = QColor(t.danger)
+            track.setAlphaF(0.18)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(track, 2.5))
+            p.drawEllipse(ring)
+            pen = QPen(QColor(t.danger), 2.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(ring, 90 * 16, int(-self.progress * 360 * 16))
+        color = t.danger if (active or self.underMouse()) else t.muted
+        size = 18 - 2 * self.progress  # icon shrinks slightly while holding
+        ic = icon("trash", color, 18)
+        ic.paint(
+            p, int(r.center().x() - size / 2), int(r.center().y() - size / 2), int(size), int(size)
+        )
+        p.end()
+
+
 class DetailPane(QStackedWidget):
     metaChanged = Signal(object)  # item
     titleEditFinished = Signal(object, str)  # item, title before editing
@@ -165,10 +270,10 @@ class DetailPane(QStackedWidget):
         self.pinned.setObjectName("IconButton")
         self.pinned.setToolTip("Pin to top")
         self.pinned.toggled.connect(self._on_pinned)
-        self.delete_btn = QToolButton()
-        self.delete_btn.setObjectName("DangerButton")
-        self.delete_btn.setToolTip("Move to trash")
-        self.delete_btn.clicked.connect(lambda: self.item and self.deleteRequested.emit(self.item))
+        self.delete_btn = HoldToDeleteButton()
+        self.delete_btn.confirmed.connect(
+            lambda: self.item and self.deleteRequested.emit(self.item)
+        )
         top = QHBoxLayout()
         top.setSpacing(6)
         top.addWidget(self.kind_label)
@@ -255,7 +360,7 @@ class DetailPane(QStackedWidget):
         t = theme.current()
         self.add_update.setIcon(icon("plus-circle", "#ffffff", 16))
         self.pinned.setIcon(icon("pin", t.accent if self.pinned.isChecked() else t.muted))
-        self.delete_btn.setIcon(icon("trash", t.muted))
+        self.delete_btn.update()
         self.backlinks_toggle.setIcon(icon("link", t.muted, 14))
         for i, s in enumerate(STATUSES):
             self.status.setItemIcon(i, status_icon(s))
