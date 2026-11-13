@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCalendarWidget,
     QCheckBox,
-    QComboBox,
     QDateEdit,
     QHBoxLayout,
     QLabel,
@@ -39,8 +38,6 @@ ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 2  # group name on header rows
 ROW_ROLE = Qt.ItemDataRole.UserRole + 3  # dict with display data
 
-ALL_PROJECTS = "All projects"
-NO_PROJECT = "No project"
 
 KIND_NAMES = {Kind.TASK: "Task", Kind.DAILY: "Daily", Kind.PAGE: "Note"}
 
@@ -153,6 +150,7 @@ class TaskDelegate(QStyledItemDelegate):
     def __init__(self, today_fn, parent=None):
         super().__init__(parent)
         self.today_fn = today_fn
+        self.show_project = True
 
     def sizeHint(self, option, index):  # noqa: N802
         return QSize(100, 30 if index.data(GROUP_ROLE) else 34)
@@ -198,7 +196,7 @@ class TaskDelegate(QStyledItemDelegate):
             else:
                 fg, bg = t.muted, t.hover
             right = paint_chip(p, right, cy, text, fg, bg, option.font) - 6
-        if task.project:
+        if task.project and self.show_project:
             f = _font(option.font, 0.85)
             fm = QFontMetrics(f)
             proj = fm.elidedText(task.project, Qt.TextElideMode.ElideRight, 90)
@@ -313,6 +311,7 @@ def section_header(title: str, button_tip: str) -> tuple[QWidget, QToolButton]:
     lay.setContentsMargins(4, 2, 0, 2)
     label = QLabel(title)
     label.setObjectName("SectionTitle")
+    w.title_label = label
     btn = QToolButton()
     btn.setObjectName("IconButton")
     btn.setToolTip(button_tip)
@@ -393,13 +392,14 @@ def _header_item(text: str, group, count: int | None = None) -> QTreeWidgetItem:
 
 class TaskList(_ListBase):
     def __init__(self, parent=None):
-        super().__init__("Tasks", "New task (Ctrl+T)", parent)
+        super().__init__("All tasks", "New task (Ctrl+T)", parent)
         self.today_fn = date.today
+        self.scope: str | None = None  # None = all tasks, "" = Inbox, else project name
         self._expanded = {T.WAITING: False, T.DONE: False}
 
-        self.project = QComboBox()
-        self.project.setMinimumContentsLength(8)
-        self.project.currentIndexChanged.connect(self.refresh)
+        self.subtitle = QLabel()
+        self.subtitle.setObjectName("SectionSubtitle")
+        self.subtitle.setContentsMargins(5, 0, 0, 0)
         self.filter = QLineEdit()
         self.filter.setObjectName("SearchField")
         self.filter.setPlaceholderText("Filter tasks…")
@@ -415,16 +415,15 @@ class TaskList(_ListBase):
         self.show_all_done.toggled.connect(self.refresh)
 
         self.tree = _GroupTree()
-        self.tree.setItemDelegate(TaskDelegate(lambda: self.today_fn(), self.tree))
+        self.delegate = TaskDelegate(lambda: self.today_fn(), self.tree)
+        self.tree.setItemDelegate(self.delegate)
         self.tree.itemSelectionChanged.connect(self._on_selection)
         self.tree.itemExpanded.connect(lambda it: self._remember(it, True))
         self.tree.itemCollapsed.connect(lambda it: self._remember(it, False))
 
-        filters = QHBoxLayout()
-        filters.setSpacing(6)
-        filters.addWidget(self.filter, 3)
-        filters.addWidget(self.project, 2)
-        self.lay.addLayout(filters)
+        self.lay.setSpacing(6)
+        self.lay.addWidget(self.subtitle)
+        self.lay.addWidget(self.filter)
         self.lay.addWidget(self.tree, 1)
         self.lay.addWidget(self.show_all_done)
 
@@ -437,27 +436,31 @@ class TaskList(_ListBase):
         if name:
             self._expanded[name] = expanded
 
-    def _refresh_projects(self) -> None:
-        current = self.project.currentText() or ALL_PROJECTS
-        names = [ALL_PROJECTS, *self.vault.projects(), NO_PROJECT]
-        if [self.project.itemText(i) for i in range(self.project.count())] != names:
-            self.project.blockSignals(True)
-            self.project.clear()
-            self.project.addItems(names)
-            self.project.setCurrentIndex(max(self.project.findText(current), 0))
-            self.project.blockSignals(False)
+    def set_scope(self, scope: str | None) -> None:
+        self.scope = scope
+        self.refresh()
+
+    def scope_title(self) -> str:
+        if self.scope is None:
+            return "All tasks"
+        return self.scope or "Inbox"
 
     def refresh(self) -> None:
         if self.vault is None:
             return
-        self._refresh_projects()
         today = self.today_fn()
-        tasks = self.vault.of_kind(Kind.TASK)
-        proj = self.project.currentText()
-        if proj == NO_PROJECT:
-            tasks = [t for t in tasks if not t.project]
-        elif proj and proj != ALL_PROJECTS:
-            tasks = [t for t in tasks if t.project == proj]
+        if self.scope and self.scope not in self.vault.projects():
+            self.scope = None  # project vanished (deleted/renamed elsewhere)
+        tasks = self.vault.tasks_in(self.scope)
+        self.header.title_label.setText(self.scope_title())
+        self.new_btn.setToolTip(f"New task in {self.scope_title()} (Ctrl+T)")
+        self.delegate.show_project = not self.scope
+        open_tasks = [t for t in tasks if t.status != "done"]
+        overdue = sum(1 for t in tasks if T.is_overdue(t, today))
+        summary = f"{len(open_tasks)} open"
+        if overdue:
+            summary += f"  ·  {overdue} overdue"
+        self.subtitle.setText(summary)
         needle = self.filter.text().strip().lower()
         if needle:
             tasks = [t for t in tasks if needle in t.title.lower()]

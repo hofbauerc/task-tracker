@@ -242,3 +242,71 @@ def test_theme_toggle(qtbot, window):
     assert bg == theme.DARK.base
     window.toggle_theme()
     assert not theme.current().dark
+
+
+# ------------------------------------------------------------------ projects
+
+
+def test_projects_in_sidebar_and_scoped_new_task(qtbot, window, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    monkeypatch.setattr(
+        QInputDialog, "getText", staticmethod(lambda *a, **k: ("Calibration", True))
+    )
+    window.new_project()
+    assert window.rail.project_names() == ["Calibration"]
+    assert window.task_list.scope == "Calibration"
+    assert window.task_list.header.title_label.text() == "Calibration"
+
+    task = window.new_item(Kind.TASK, "Check intrinsics")
+    assert task.project == "Calibration"
+    assert window.task_list.visible_titles() == ["Check intrinsics"]
+
+    window.rail.select(TASKS, "")  # Inbox
+    assert window.task_list.scope == ""
+    assert window.task_list.visible_titles() == []
+    inbox_task = window.new_item(Kind.TASK, "Loose end")
+    assert inbox_task.project == ""
+
+    window.rail.select(TASKS, None)
+    assert sorted(window.task_list.visible_titles()) == ["Check intrinsics", "Loose end"]
+
+
+def test_opening_task_switches_to_its_project(qtbot, window):
+    window.vault.create_project("SLAM")
+    t = window.vault.create(Kind.TASK, "Plan eval", project="SLAM")
+    window.refresh_views()
+    window.rail.select(TASKS, "")  # looking at Inbox
+    window.open_item(t)
+    assert window.task_list.scope == "SLAM"
+    assert window.rail.current() == (TASKS, "SLAM")
+
+
+def test_rename_and_delete_project(qtbot, window, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    window.vault.create_project("Calib")
+    t = window.vault.create(Kind.TASK, "A", project="Calib")
+    window.refresh_views()
+    window.rail.select(TASKS, "Calib")
+    monkeypatch.setattr(
+        QInputDialog, "getText", staticmethod(lambda *a, **k: ("Calibration", True))
+    )
+    window.rename_project("Calib")
+    assert t.project == "Calibration"
+    assert window.rail.project_names() == ["Calibration"]
+    assert window.task_list.scope == "Calibration"
+
+    window.delete_project("Calibration")  # QMessageBox.question patched to Yes
+    assert t.project == ""
+    assert window.rail.project_names() == []
+    assert window.task_list.scope is None
+
+
+def test_project_badges(qtbot, window):
+    window.vault.create_project("P")
+    window.vault.create(Kind.TASK, "late", project="P", deadline=date(2026, 11, 1))
+    window.vault.create(Kind.TASK, "open", project="P")
+    window.refresh_views()
+    button = window.rail._project_buttons["P"]
+    assert (button.badge, button.badge_danger) == (1, True)  # overdue wins

@@ -197,7 +197,7 @@ class DetailPane(QStackedWidget):
         self.project.setEditable(True)
         self.project.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.project.setMinimumContentsLength(10)
-        self.project.lineEdit().setPlaceholderText("Add project")
+        self.project.lineEdit().setPlaceholderText("Inbox (no project)")
         self.project.currentTextChanged.connect(self._on_project)
 
         # daily chip

@@ -25,11 +25,20 @@ inline. Agreed in a design interview on 2026-11-13.
 ### Tasks
 - `deadline`: optional, date only.
 - `status`: `todo` | `in-progress` | `waiting` | `done`.
-- `project`: one optional free-text project; the list can be filtered by it.
+- `project`: optional; see *Projects* below.
 - No priority, no structured subtasks (use `- [ ]` in the text), no recurrence.
 - Description is a dated log. **Add update** jumps to today's `## YYYY-MM-DD`
   heading, creating it at the end if missing (one section per task per day).
 - Marking done sets `completed: YYYY-MM-DD`; reopening removes it.
+
+### Projects
+- Plain containers for tasks (no page or status). `projects/<slug>.md` stores the
+  name so a project can exist before it has tasks; tasks link via `project:`.
+- Sidebar lists **All tasks**, **Inbox** (tasks without project) and every project
+  with its open-task count (red overdue count when any are overdue).
+- Selecting a project scopes the task list (same urgency groups); `+` / `Ctrl+T`
+  creates the task inside it. Right-click a project to rename (tasks follow; renaming
+  onto an existing name merges) or delete (tasks move to the Inbox, file to `.trash`).
 
 ### Daily notes
 - Many per day, each with a title. **New note** creates one dated now, cursor
@@ -46,6 +55,7 @@ inline. Agreed in a design interview on 2026-11-13.
 ├── tasks/<slug>.md
 ├── daily/<YYYY>/<YYYY-MM-DD>_<HHMM>_<slug>.md
 ├── notes/<slug>.md
+├── projects/<slug>.md   (just `title:`)
 ├── attachments/<YYYY>/<MM>/<YYYY-MM-DD>_<HHMMSS>[_n].<ext>
 └── .trash/            (deleted items are moved here, mirroring their path)
 ```

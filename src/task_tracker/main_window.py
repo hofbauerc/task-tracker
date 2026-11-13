@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QMainWindow,
     QMessageBox,
     QSplitter,
@@ -21,10 +22,10 @@ from . import __version__, theme
 from .detail import DetailPane
 from .icons import app_icon
 from .lists import DailyList, NotesList, SearchView, TaskList
-from .rail import Rail
+from .rail import ProjectInfo, Rail
 from .switcher import QuickSwitcher
-from .tasks import add_update_section, overdue_count
-from .vault import DAILY_DIR, NOTES_DIR, TASKS_DIR, Item, Kind, Vault
+from .tasks import add_update_section, is_overdue, overdue_count
+from .vault import DAILY_DIR, NOTES_DIR, PROJECTS_DIR, TASKS_DIR, Item, Kind, Vault
 
 TASKS, DAILY, NOTES, SEARCH = range(4)
 SECTION_FOR_KIND = {Kind.TASK: TASKS, Kind.DAILY: DAILY, Kind.PAGE: NOTES}
@@ -51,8 +52,11 @@ class MainWindow(QMainWindow):
 
         # ---- rail
         self.rail = Rail()
-        self.rail.sectionChanged.connect(self._on_section)
+        self.rail.navigated.connect(self._on_nav)
         self.rail.themeToggleRequested.connect(self.toggle_theme)
+        self.rail.newProjectRequested.connect(self.new_project)
+        self.rail.renameProjectRequested.connect(self.rename_project)
+        self.rail.deleteProjectRequested.connect(self.delete_project)
 
         # ---- lists
         self.task_list = TaskList()
@@ -138,6 +142,7 @@ class MainWindow(QMainWindow):
         act(f, "New &daily note", lambda: self.new_item(Kind.DAILY), "Ctrl+Shift+D")
         act(f, "New &note", lambda: self.new_item(Kind.PAGE), "Ctrl+Shift+N")
         act(f, "New item in current section", self.new_in_section, "Ctrl+N")
+        act(f, "New &project…", self.new_project)
         f.addSeparator()
         act(f, "&Open vault…", self.choose_vault)
         act(f, "Show vault folder", self._show_vault_folder)
@@ -150,7 +155,8 @@ class MainWindow(QMainWindow):
         act(e, "Move to trash", lambda: self.current and self.delete_item(self.current))
 
         g = mb.addMenu("&Go")
-        act(g, "&Tasks", lambda: self.set_section(TASKS), "Ctrl+1")
+        act(g, "&All tasks", lambda: self.rail.select(TASKS, None), "Ctrl+1")
+        act(g, "&Inbox", lambda: self.rail.select(TASKS, ""))
         act(g, "&Daily notes", lambda: self.set_section(DAILY), "Ctrl+2")
         act(g, "&Notes", lambda: self.set_section(NOTES), "Ctrl+3")
         g.addSeparator()
@@ -204,7 +210,13 @@ class MainWindow(QMainWindow):
         state = self.settings.value("window/splitter2")
         if state is not None:
             self.splitter.restoreState(state)
-        self.set_section(int(self.settings.value("window/section", TASKS)))
+        section = int(self.settings.value("window/section", TASKS))
+        scope = self.settings.value("window/scope", "\x00")
+        scope = None if scope == "\x00" else str(scope)
+        if section == TASKS:
+            self.rail.select(TASKS, scope)
+        else:
+            self.set_section(section)
 
     # ================================================================== theme
     def theme_mode(self) -> str:
@@ -232,19 +244,46 @@ class MainWindow(QMainWindow):
 
     # ================================================================== sections
     def set_section(self, index: int) -> None:
-        self.rail.setCurrentRow(index)
+        if index == TASKS:
+            self.rail.select(TASKS, self.task_list.scope)
+        else:
+            self.rail.select(index)
         if index == SEARCH:
             self.search_view.focus_query()
 
-    def _on_section(self, index: int) -> None:
-        if index >= 0:
-            self.stack.setCurrentIndex(index)
+    def _on_nav(self, section: int, scope) -> None:
+        if section < 0:
+            return
+        self.stack.setCurrentIndex(section)
+        if section == TASKS:
+            self.task_list.set_scope(scope)
+            self.task_list.set_current(self.current)
 
     def focus_search(self) -> None:
         self.set_section(SEARCH)
 
     # ================================================================== refresh
     def refresh_views(self) -> None:
+        today = self.today()
+        tasks = self.vault.of_kind(Kind.TASK)
+        infos = []
+        for name in self.vault.projects():
+            ts = [t for t in tasks if t.project == name]
+            infos.append(
+                ProjectInfo(
+                    name, sum(t.status != "done" for t in ts), sum(is_overdue(t, today) for t in ts)
+                )
+            )
+        self.rail.set_projects(infos)
+        inbox = [t for t in tasks if not t.project]
+        self.rail.set_inbox_count(
+            sum(t.status != "done" for t in inbox), sum(is_overdue(t, today) for t in inbox)
+        )
+        scope = self.task_list.scope
+        if scope and scope not in self.vault.projects():
+            self.rail.select(TASKS, None)  # its project disappeared
+        elif self.rail.currentRow() < 0:
+            self.rail.select(TASKS, None)
         self.task_list.refresh()
         self.daily_list.refresh()
         self.notes_list.refresh()
@@ -292,7 +331,11 @@ class MainWindow(QMainWindow):
         if select:
             self.editor.select_range(*select)
         if self.rail.currentRow() != SEARCH:
-            self.set_section(SECTION_FOR_KIND[item.kind])
+            scope = self.task_list.scope
+            if item.kind is Kind.TASK and scope is not None and item.project != scope:
+                self.rail.select(TASKS, item.project)  # its project (or Inbox)
+            else:
+                self.set_section(SECTION_FOR_KIND[item.kind])
         for lst in (self.task_list, self.daily_list, self.notes_list):
             lst.set_current(item)
         self.detail.set_backlinks(self.vault.backlinks(item))
@@ -331,7 +374,10 @@ class MainWindow(QMainWindow):
 
     # ================================================================== create / delete
     def new_item(self, kind: Kind, title: str | None = None) -> Item:
-        item = self.vault.create(kind, title or DEFAULT_TITLES[kind])
+        meta = {}
+        if kind is Kind.TASK and self.task_list.scope:
+            meta["project"] = self.task_list.scope  # new task lands in the open project
+        item = self.vault.create(kind, title or DEFAULT_TITLES[kind], **meta)
         self.refresh_views()
         self.open_item(item)
         if title is None:
@@ -339,6 +385,49 @@ class MainWindow(QMainWindow):
         else:
             self.editor.focus_editor()
         return item
+
+    # ================================================================== projects
+    def new_project(self) -> None:
+        name, ok = QInputDialog.getText(self, "New project", "Project name:")
+        if not ok or not name.strip():
+            return
+        name = self.vault.create_project(name)
+        self.refresh_views()
+        self.rail.select(TASKS, name)
+
+    def rename_project(self, old: str) -> None:
+        new, ok = QInputDialog.getText(self, "Rename project", "New name:", text=old)
+        new = new.strip()
+        if not ok or not new or new == old:
+            return
+        self.save_dirty()
+        self.vault.rename_project(old, new)
+        new = next((p for p in self.vault.projects() if p.lower() == new.lower()), new)
+        was_open = self.task_list.scope == old
+        self.refresh_views()
+        if was_open:
+            self.rail.select(TASKS, new)
+
+    def delete_project(self, name: str) -> None:
+        n = len(self.vault.tasks_in(name))
+        answer = QMessageBox.question(
+            self,
+            "Delete project",
+            f"Delete the project “{name}”?\n\n"
+            + (
+                f"Its {n} task{'s' if n != 1 else ''} will move to the Inbox."
+                if n
+                else "It has no tasks."
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.save_dirty()
+        self.vault.delete_project(name)
+        if self.task_list.scope == name:
+            self.rail.select(TASKS, None)
+        self.refresh_views()
 
     def new_in_section(self) -> None:
         section = self.rail.currentRow()
@@ -448,8 +537,9 @@ class MainWindow(QMainWindow):
     # ================================================================== file watching
     def _reset_watches(self) -> None:
         root = self.vault.root
-        dirs = [root / TASKS_DIR, root / NOTES_DIR, root / DAILY_DIR]
-        dirs += [p for p in (root / DAILY_DIR).iterdir() if p.is_dir()] if dirs[2].is_dir() else []
+        dirs = [root / TASKS_DIR, root / NOTES_DIR, root / DAILY_DIR, root / PROJECTS_DIR]
+        if dirs[2].is_dir():
+            dirs += [p for p in (root / DAILY_DIR).iterdir() if p.is_dir()]
         wanted = {str(p) for p in dirs if p.is_dir()} | {str(p) for p in self.vault.items}
         have = set(self.watcher.directories()) | set(self.watcher.files())
         if remove := have - wanted:
@@ -468,7 +558,9 @@ class MainWindow(QMainWindow):
     def _process_fs_changes(self) -> None:
         on_disk = self._disk_files()
         known = set(self.vault.items)
-        changed = False
+        before_projects = dict(self.vault.project_files)
+        self.vault.scan_projects()
+        changed = self.vault.project_files != before_projects
         for path in on_disk - known:
             self.vault.load_file(path)
             changed = True
@@ -555,4 +647,6 @@ class MainWindow(QMainWindow):
         self.settings.setValue("window/geometry", self.saveGeometry())
         self.settings.setValue("window/splitter2", self.splitter.saveState())
         self.settings.setValue("window/section", max(0, self.rail.currentRow()))
+        scope = self.task_list.scope
+        self.settings.setValue("window/scope", "\x00" if scope is None else scope)
         super().closeEvent(event)

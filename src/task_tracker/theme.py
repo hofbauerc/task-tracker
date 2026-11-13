@@ -248,6 +248,9 @@ QSplitter::handle:horizontal {{ width: 1px; }}
 #DetailPage, #EmptyState {{ background: {t.base}; }}
 #RailTitle {{ font-weight: 700; font-size: 11pt; }}
 #RailFooter {{ color: {t.faint}; font-size: 8.5pt; }}
+#RailSection {{ color: {t.faint}; font-size: 8pt; font-weight: 700; letter-spacing: 1px; }}
+#RailScroll, #RailProjects {{ background: transparent; }}
+#SectionSubtitle {{ color: {t.faint}; font-size: 9pt; }}
 #SectionTitle {{ font-size: 15pt; font-weight: 700; }}
 #Muted, #Hint {{ color: {t.muted}; }}
 #EmptyTitle {{ font-size: 14pt; font-weight: 600; color: {t.muted}; }}
