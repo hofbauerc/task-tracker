@@ -301,3 +301,34 @@ def test_starter_templates_and_exclusion(vault):
     vault.set_default_template(vault.templates()[1])
     assert vault.default_template().title == "Standup"
     assert "default: true" in vault.templates()[1].path.read_text()
+
+
+# ------------------------------------------------------------------ file attachments
+
+
+def test_file_and_video_attachments(vault, tmp_path):
+    note = vault.create(Kind.TASK, "T", now=NOW)
+    pdf = tmp_path / "Quarterly report.pdf"
+    pdf.write_bytes(b"%PDF")
+    a = vault.copy_attachment(pdf, now=NOW)
+    b = vault.copy_attachment(pdf, now=NOW)
+    assert a.name == "Quarterly report.pdf" and b.name == "Quarterly report_2.pdf"
+    assert Vault.attachment_snippet(a, note.path) == (
+        "[Quarterly report.pdf](../attachments/2026/11/Quarterly%20report.pdf)"
+    )
+    vid = tmp_path / "Screencast from 2026-11-13.webm"
+    vid.write_bytes(b"\x1a\x45")
+    v = vault.copy_attachment(vid, now=NOW)
+    assert Vault.attachment_snippet(v, note.path).startswith(
+        "![](../attachments/2026/11/Screencast%20from"
+    )
+
+
+def test_encoded_links_survive_moves(vault, tmp_path):
+    d = vault.create(Kind.DAILY, "Old", now=NOW)
+    pdf = tmp_path / "a b.pdf"
+    pdf.write_bytes(b"x")
+    att = vault.copy_attachment(pdf, now=NOW)
+    d.body = Vault.attachment_snippet(att, d.path) + "\n"
+    vault._fix_relative_links(d, d.path.parent, vault.root / "tasks")
+    assert d.body == "[a b.pdf](../attachments/2026/11/a%20b.pdf)\n"

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 import yaml
 
@@ -27,6 +28,8 @@ TRASH_DIR = ".trash"
 
 STATUSES = ("todo", "in-progress", "waiting", "done")
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
+LINK_SAFE = "/._-~+()!,;=&'@$"  # characters left unencoded in relative links
+VIDEO_EXTENSIONS = {".webm", ".mp4", ".m4v", ".mov", ".mkv", ".ogv"}
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]", re.MULTILINE)
@@ -482,12 +485,14 @@ class Vault:
 
         def repl(m: re.Match) -> str:
             target = m.group(2)
-            if re.match(r"^[a-z]+:", target) or target.startswith("/"):
+            if re.match(r"^[a-z]+:", target) or target.startswith(("/", "#")):
                 return m.group(0)
-            absolute = (old_dir / target).resolve()
-            return f"{m.group(1)}{os.path.relpath(absolute, new_dir)}{m.group(3)}"
+            absolute = (old_dir / unquote(target)).resolve()
+            new = quote(Path(os.path.relpath(absolute, new_dir)).as_posix(), safe=LINK_SAFE)
+            return f"{m.group(1)}{new}{m.group(3)}"
 
-        item.body = re.sub(r"(!\[[^\]]*\]\()([^)\s]+)(\))", repl, item.body)
+        # images, videos and file links: ![..](path) and [..](path)
+        item.body = re.sub(r"(!?\[[^\]\n]*\]\()([^)\s]+)(\))", repl, item.body)
 
     def set_status(self, item: Item, status: str, today: date | None = None) -> None:
         if status not in STATUSES:
@@ -566,13 +571,41 @@ class Vault:
         return path
 
     def copy_attachment(self, source: Path, now: datetime | None = None) -> Path:
-        path = self._attachment_path(source.suffix, now or datetime.now())
+        """Copy a file into attachments/YYYY/MM/.
+
+        Images get timestamp names (screenshots have meaningless names); videos and
+        other files keep their original name (with a numeric suffix on collisions).
+        """
+        now = now or datetime.now()
+        if source.suffix.lower() in IMAGE_EXTENSIONS:
+            path = self._attachment_path(source.suffix, now)
+        else:
+            folder = self.root / ATTACHMENTS_DIR / f"{now:%Y}" / f"{now:%m}"
+            folder.mkdir(parents=True, exist_ok=True)
+            name = re.sub(r'[\x00-\x1f/\\:*?"<>|]', "_", source.name).strip() or "file"
+            path = folder / name
+            n = 2
+            while path.exists():
+                path = folder / f"{Path(name).stem}_{n}{Path(name).suffix}"
+                n += 1
         shutil.copy2(source, path)
         return path
 
     @staticmethod
     def relative_link(attachment: Path, note_path: Path) -> str:
-        return Path(os.path.relpath(attachment, note_path.parent)).as_posix()
+        """Relative, URL-encoded link (spaces become %20) from a note to a file."""
+        rel = Path(os.path.relpath(attachment, note_path.parent)).as_posix()
+        return quote(rel, safe=LINK_SAFE)
+
+    @staticmethod
+    def attachment_snippet(attachment: Path, note_path: Path) -> str:
+        """Markdown for an attachment: ![](…) for images/videos, [name](…) for other files."""
+        link = Vault.relative_link(attachment, note_path)
+        ext = attachment.suffix.lower()
+        if ext in IMAGE_EXTENSIONS or ext in VIDEO_EXTENSIONS:
+            return f"![]({link})"
+        label = attachment.name.replace("[", "(").replace("]", ")")
+        return f"[{label}]({link})"
 
 
 def _same_slug(a: Path, b: Path) -> bool:

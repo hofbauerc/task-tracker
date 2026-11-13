@@ -100,6 +100,39 @@ class EditorWidget(QWebEngineView):
         page.setWebChannel(self._channel)
         self.load(QUrl.fromLocalFile(str(EDITOR_HTML)))
 
+    # ------------------------------------------------------------------ file drops
+    # Files dragged from a file manager are handled here (the inner Chromium widget
+    # does not accept drops, so Qt delivers them to the view). Copying straight from
+    # disk keeps large videos out of the JavaScript bridge.
+    @staticmethod
+    def _local_files(mime) -> list[Path]:
+        if mime is None or not mime.hasUrls():
+            return []
+        return [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if self.note_path is not None and self._local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        if self.note_path is not None and self._local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):  # noqa: N802
+        files = self._local_files(event.mimeData())
+        if self.note_path is None or not files:
+            super().dropEvent(event)
+            return
+        event.acceptProposedAction()
+        pos = event.position()
+        snippets = self.attach_files(files)
+        if snippets:
+            self._call("insertAt", pos.x(), pos.y(), snippets)
+
     # ------------------------------------------------------------------ JS plumbing
     def _on_ready(self) -> None:
         self.is_ready = True
@@ -159,7 +192,15 @@ class EditorWidget(QWebEngineView):
     # ------------------------------------------------------------------ images
     def _snippet(self, attachment: Path) -> str:
         assert self.note_path is not None
-        return f"![]({Vault.relative_link(attachment, self.note_path)})"
+        return Vault.attachment_snippet(attachment, self.note_path)
+
+    def attach_files(self, files: list[Path]) -> list[str]:
+        """Copy local files into attachments; returns their Markdown snippets."""
+        if self.vault is None or self.note_path is None:
+            return []
+        return [
+            self._snippet(self.vault.copy_attachment(f, self.now())) for f in files if f.is_file()
+        ]
 
     def save_image_data(self, name: str, data: bytes) -> str:
         if self.vault is None or self.note_path is None or not data:
@@ -170,7 +211,7 @@ class EditorWidget(QWebEngineView):
         return self._snippet(self.vault.save_attachment(data, ext, self.now()))
 
     def paste_from_clipboard(self) -> dict:
-        """Decide what Ctrl+V inserts: {'snippets': [...]} for images, else {'text': ...}."""
+        """Decide what Ctrl+V inserts: {'snippets': [...]} for files/images, else {'text': ...}."""
         mime = QGuiApplication.clipboard().mimeData()
         if mime is None:
             return {}
@@ -178,13 +219,9 @@ class EditorWidget(QWebEngineView):
 
         if can_attach and mime.hasUrls():
             files = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
-            images = [f for f in files if f.suffix.lower() in IMAGE_EXTENSIONS and f.is_file()]
-            if images:
-                return {
-                    "snippets": [
-                        self._snippet(self.vault.copy_attachment(f, self.now())) for f in images
-                    ]
-                }
+            files = [f for f in files if f.is_file()]  # copied files of any type
+            if files:
+                return {"snippets": self.attach_files(files)}
 
         text = mime.text() if mime.hasText() else ""
         if can_attach and mime.hasImage() and not text.strip():

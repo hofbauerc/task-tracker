@@ -39,6 +39,9 @@ const URL_RE = /\bhttps?:\/\/[^\s<>()\]]+/g;
 const MDLINK_RE = /\[([^\]\n]*)\]\(\s*(https?:\/\/[^)\s]+)[^)]*\)/g;
 const DATE_HEADING_RE = /^## \d{4}-\d{2}-\d{2}\s*$/;
 const TASK_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]/;
+// [name](relative/path/into/attachments) – not preceded by "!" (that's an embed)
+const FILELINK_RE = /(^|[^!])\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?\s*\)/g;
+const VIDEO_EXT_RE = /\.(webm|mp4|m4v|mov|mkv|ogv)$/i;
 
 // ------------------------------------------------------------------ images (block widgets)
 
@@ -55,10 +58,45 @@ function parseImage(m) {
   const src = m[2];
   const sizeMatch = alt.match(/\|\s*(\d+)(?:\s*x\s*(\d+))?\s*$/);
   return {
+    kind: VIDEO_EXT_RE.test(src) ? "video" : "image",
     alt: sizeMatch ? alt.slice(0, sizeMatch.index) : alt,
     width: sizeMatch ? parseInt(sizeMatch[1], 10) : null,
     url: resolveUrl(src),
   };
+}
+
+function isAttachmentLink(target) {
+  return !/^[a-z]+:/i.test(target) && !target.startsWith("#") && /(^|\/)attachments\//.test(target);
+}
+
+function fileName(url) {
+  try {
+    return decodeURIComponent(url.split("/").pop());
+  } catch {
+    return url.split("/").pop();
+  }
+}
+
+function fileBadge(name) {
+  const m = name.match(/\.([a-z0-9]{1,5})$/i);
+  return m ? m[1].toUpperCase() : "FILE";
+}
+
+function openExternally(url) {
+  bridge?.openUrl(url);
+}
+
+function videoFallback(view, url) {
+  const box = document.createElement("div");
+  box.className = "cm-file-chip cm-video-fallback";
+  box.innerHTML = '<span class="cm-file-badge">VIDEO</span><span class="cm-file-name"></span>' +
+    '<span class="cm-file-hint">can\'t play here · click to open in your video player</span>';
+  box.querySelector(".cm-file-name").textContent = fileName(url);
+  box.addEventListener("click", (e) => {
+    e.preventDefault();
+    openExternally(url);
+  });
+  return box;
 }
 
 class ImagesWidget extends WidgetType {
@@ -74,6 +112,20 @@ class ImagesWidget extends WidgetType {
     const wrap = document.createElement("div");
     wrap.className = "cm-images";
     for (const img of this.images) {
+      if (img.kind === "video") {
+        const v = document.createElement("video");
+        v.src = img.url;
+        v.controls = true;
+        v.preload = "metadata";
+        if (img.width) v.style.width = `min(${img.width}px, 100%)`;
+        v.addEventListener("loadedmetadata", () => view.requestMeasure());
+        v.addEventListener("error", () => {
+          v.replaceWith(videoFallback(view, img.url));
+          view.requestMeasure();
+        });
+        wrap.appendChild(v);
+        continue;
+      }
       const el = document.createElement("img");
       el.src = img.url;
       el.alt = img.alt;
@@ -103,22 +155,74 @@ class ImagesWidget extends WidgetType {
   }
 }
 
+class FilesWidget extends WidgetType {
+  constructor(files) {
+    super();
+    this.files = files;
+    this.key = JSON.stringify(files);
+  }
+  eq(other) {
+    return other.key === this.key;
+  }
+  toDOM() {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-files";
+    for (const f of this.files) {
+      const chip = document.createElement("div");
+      chip.className = "cm-file-chip";
+      chip.title = "Click to open with the default application";
+      const badge = document.createElement("span");
+      badge.className = "cm-file-badge";
+      badge.textContent = fileBadge(f.name);
+      const name = document.createElement("span");
+      name.className = "cm-file-name";
+      name.textContent = f.label || f.name;
+      chip.append(badge, name);
+      chip.addEventListener("click", (e) => {
+        e.preventDefault();
+        openExternally(f.url);
+      });
+      wrap.appendChild(chip);
+    }
+    return wrap;
+  }
+  get estimatedHeight() {
+    return 44;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 function buildImageDecorations(state) {
   const decos = [];
   for (let i = 1; i <= state.doc.lines; i++) {
     const line = state.doc.line(i);
-    if (!line.text.includes("![")) continue;
+    if (!line.text.includes("](")) continue;
     const images = [];
     IMG_RE.lastIndex = 0;
     let m;
     while ((m = IMG_RE.exec(line.text))) images.push(parseImage(m));
+    const files = [];
+    FILELINK_RE.lastIndex = 0;
+    while ((m = FILELINK_RE.exec(line.text))) {
+      if (isAttachmentLink(m[3])) {
+        const url = resolveUrl(m[3]);
+        files.push({ url, name: fileName(url), label: m[2] });
+      }
+    }
     if (images.length) {
       decos.push(
         Decoration.widget({ widget: new ImagesWidget(images), block: true, side: 1 }).range(line.to),
       );
     }
+    if (files.length) {
+      decos.push(
+        Decoration.widget({ widget: new FilesWidget(files), block: true, side: 2 }).range(line.to),
+      );
+    }
   }
-  return Decoration.set(decos);
+  return Decoration.set(decos, true);
 }
 
 const imageField = StateField.define({
@@ -216,6 +320,12 @@ const mouseHandlers = EditorView.domEventHandlers({
         bridge?.openLink(wiki[1].trim());
         return true;
       }
+      const local = findAt(FILELINK_RE, line.text, offset);
+      if (local && isAttachmentLink(local[3])) {
+        e.preventDefault();
+        openExternally(resolveUrl(local[3]));
+        return true;
+      }
       const md = findAt(MDLINK_RE, line.text, offset);
       const url = md ? md[2] : findAt(URL_RE, line.text, offset)?.[0];
       if (url) {
@@ -292,6 +402,8 @@ const transferHandlers = EditorView.domEventHandlers({
     return true;
   },
   drop(e, view) {
+    // Local files from a file manager are intercepted on the Qt side; this handles
+    // in-page drags such as an image dragged out of a browser.
     const files = [...(e.dataTransfer?.files || [])].filter(
       (f) => f.type.startsWith("image/") || IMAGE_NAME_RE.test(f.name),
     );
@@ -532,6 +644,11 @@ window.editorApi = {
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: cursor != null });
     if (cursor == null) view.scrollDOM.scrollTop = 0;
     if (focus) view.focus();
+  },
+  insertAt(x, y, snippets) {
+    const pos = view.posAtCoords({ x, y }) ?? view.state.selection.main.head;
+    view.dispatch({ selection: { anchor: pos } });
+    insertImages(view, snippets);
   },
   replaceText(text, cursor) {
     // Replace content of the current document (e.g. "Add update"), keeping undo history.

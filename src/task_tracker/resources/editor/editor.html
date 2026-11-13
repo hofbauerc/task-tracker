@@ -41,6 +41,24 @@
     border-radius: 10px; border: 1px solid var(--border); cursor: zoom-in;
     box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.06);
   }
+  .cm-images video {
+    display: block; max-width: 100%; margin: 4px 0; border-radius: 10px;
+    border: 1px solid var(--border); background: #000;
+  }
+  .cm-files { padding: 4px 0 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .cm-file-chip {
+    display: inline-flex; align-items: center; gap: 10px; cursor: pointer;
+    padding: 7px 12px 7px 8px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--elevated); max-width: 100%; font-size: 14px;
+  }
+  .cm-file-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .cm-file-badge {
+    font: 700 10px/1 var(--sans); letter-spacing: .04em; color: #fff; background: var(--accent);
+    padding: 5px 6px; border-radius: 6px; flex: none;
+  }
+  .cm-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cm-file-hint { color: var(--faint); font-size: 12px; }
+  .cm-video-fallback .cm-file-badge { background: var(--muted); }
   .cm-image-broken {
     color: var(--muted); font-style: italic; font-size: 0.9em;
     border: 1px dashed var(--border); padding: 8px 12px; border-radius: 8px; display: inline-block;

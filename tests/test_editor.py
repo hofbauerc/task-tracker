@@ -78,3 +78,94 @@ def test_image_widget_renders(qtbot, editor):
         ),
         timeout=5000,
     )
+
+
+def test_paste_copied_files(qtbot, editor, tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl
+
+    item = editor.vault.create(Kind.TASK, "Files", now=NOW)
+    editor.set_document(item.path, "")
+    pdf = tmp_path / "spec sheet.pdf"
+    pdf.write_bytes(b"%PDF")
+    vid = tmp_path / "demo.webm"
+    vid.write_bytes(b"x")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(pdf)), QUrl.fromLocalFile(str(vid))])
+    QGuiApplication.clipboard().setMimeData(mime)
+    assert editor.paste_from_clipboard() == {
+        "snippets": [
+            "[spec sheet.pdf](../attachments/2026/11/spec%20sheet.pdf)",
+            "![](../attachments/2026/11/demo.webm)",
+        ]
+    }
+
+
+def test_drop_files_from_file_manager(qtbot, editor, tmp_path):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+
+    item = editor.vault.create(Kind.PAGE, "Drop", now=NOW)
+    editor.set_document(item.path, "first line\n")
+    qtbot.wait(200)
+    f = tmp_path / "notes.zip"
+    f.write_bytes(b"PK")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(f))])
+    target = editor
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QDragEnterEvent
+
+    enter = QDragEnterEvent(
+        QPoint(40, 40),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QGuiApplication.sendEvent(target, enter)
+    assert enter.isAccepted()
+    drop = QDropEvent(
+        QPointF(40, 40),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QGuiApplication.sendEvent(target, drop)
+    qtbot.waitUntil(
+        lambda: (
+            "[notes.zip](../attachments/2026/11/notes.zip)"
+            in run_js(qtbot, editor, "window.editorApi.getText()")
+        ),
+        timeout=5000,
+    )
+    assert (editor.vault.root / "attachments/2026/11/notes.zip").exists()
+
+
+def test_file_chip_and_video_fallback_render(qtbot, editor):
+    item = editor.vault.create(Kind.TASK, "Render", now=NOW)
+    folder = editor.vault.root / "attachments/2026/11"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "spec sheet.pdf").write_bytes(b"%PDF")
+    (folder / "broken.mp4").write_bytes(b"not a video")
+    editor.set_document(
+        item.path,
+        "[spec sheet.pdf](../attachments/2026/11/spec%20sheet.pdf)\n"
+        "![](../attachments/2026/11/broken.mp4)\n"
+        "[web](https://example.com)\n",
+    )
+    qtbot.waitUntil(
+        lambda: (
+            run_js(qtbot, editor, "document.querySelectorAll('.cm-files .cm-file-chip').length")
+            == 1
+        ),
+        timeout=5000,
+    )
+    assert run_js(qtbot, editor, "document.querySelector('.cm-file-name').textContent") == (
+        "spec sheet.pdf"
+    )
+    assert run_js(qtbot, editor, "document.querySelector('.cm-file-badge').textContent") == "PDF"
+    qtbot.waitUntil(
+        lambda: run_js(qtbot, editor, "!!document.querySelector('.cm-video-fallback')"),
+        timeout=5000,
+    )
