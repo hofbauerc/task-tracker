@@ -12,14 +12,31 @@ def _in_container() -> bool:
     return Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
 
 
+def _add_chromium_flag(flag: str) -> None:
+    flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    if flag not in flags.split():
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{flags} {flag}".strip()
+
+
 def _configure_webengine_env() -> None:
+    in_container = _in_container()
+
     # Chromium's sandbox needs user namespaces, which containers usually block.
     # On a normal host install the AppArmor profile shipped with the .deb allows it.
-    if _in_container() or os.environ.get("TASK_TRACKER_NO_SANDBOX"):
+    if in_container or os.environ.get("TASK_TRACKER_NO_SANDBOX"):
         os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
-        flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
-        if "--disable-gpu" not in flags:
-            os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (flags + " --disable-gpu").strip()
+
+    # Without a GPU device (containers have no /dev/dri), OpenGL falls back to
+    # indirect/software GLX over the forwarded X connection, and a window holding a
+    # QWebEngineView then stays blank. Render everything in software instead.
+    if os.environ.get("TASK_TRACKER_SOFTWARE_RENDERING") or (
+        in_container and not Path("/dev/dri").exists()
+    ):
+        os.environ.setdefault("QT_QUICK_BACKEND", "software")
+        os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none")
+        os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+        _add_chromium_flag("--disable-gpu")
+        _add_chromium_flag("--disable-gpu-compositing")
 
 
 def choose_vault_interactively(parent=None) -> Path | None:
