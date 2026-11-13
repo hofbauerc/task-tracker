@@ -61,6 +61,7 @@ class ProjectInfo:
     name: str
     open: int
     overdue: int
+    archived: bool = False
 
 
 TASK_MIME = "application/x-task-tracker-task"
@@ -164,6 +165,7 @@ class Rail(QWidget):
     renameProjectRequested = Signal(str)
     deleteProjectRequested = Signal(str)
     tasksDropped = Signal(list, str)  # task paths, target project ("" = Inbox)
+    archiveProjectRequested = Signal(str, bool)  # name, archive?
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -234,6 +236,21 @@ class Rail(QWidget):
         self.empty_projects.setObjectName("RailFooter")
         self.empty_projects.setContentsMargins(12, 2, 0, 0)
         self.projects_layout.insertWidget(0, self.empty_projects)
+        # collapsible "Archived" section below the active projects
+        self.archived_toggle = QToolButton()
+        self.archived_toggle.setObjectName("Disclosure")
+        self.archived_toggle.setCheckable(True)
+        self.archived_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.archived_toggle.setIconSize(QSize(12, 12))
+        self.archived_toggle.toggled.connect(self._toggle_archived)
+        self.archived_box = QWidget()
+        self.archived_layout = QVBoxLayout(self.archived_box)
+        self.archived_layout.setContentsMargins(0, 0, 0, 0)
+        self.archived_layout.setSpacing(2)
+        self.projects_layout.insertWidget(self.projects_layout.count() - 1, self.archived_toggle)
+        self.projects_layout.insertWidget(self.projects_layout.count() - 1, self.archived_box)
+        self.archived_toggle.hide()
+        self.archived_box.hide()
         scroll = QScrollArea()
         scroll.setObjectName("RailScroll")
         scroll.setWidgetResizable(True)
@@ -279,6 +296,8 @@ class Rail(QWidget):
                 button = self.inbox_button
             else:
                 button = self._project_buttons.get(scope, self.all_button)
+                if button.property("archived"):
+                    self.archived_toggle.setChecked(True)
         else:
             button = self._section_buttons.get(section)
         if button is not None:
@@ -305,9 +324,16 @@ class Rail(QWidget):
     def project_names(self) -> list[str]:
         return [p.name for p in self._projects]
 
+    def _toggle_archived(self, on: bool) -> None:
+        self.archived_box.setVisible(on)
+        self.archived_toggle.setIcon(
+            icon("chevron-down" if on else "chevron-right", theme.current().faint, 12)
+        )
+
     def set_projects(self, projects: list[ProjectInfo]) -> None:
         selected = self.current()
-        if [p.name for p in projects] != [p.name for p in self._projects]:
+        key = [(p.name, p.archived) for p in projects]
+        if key != [(p.name, p.archived) for p in self._projects]:
             self.group.blockSignals(True)
             for b in self._project_buttons.values():
                 self.group.removeButton(b)
@@ -332,17 +358,30 @@ class Rail(QWidget):
                 self.group.addButton(b, 100 + i)
                 self._targets[100 + i] = (TASKS, info.name)
                 self._project_buttons[info.name] = b
-                self.projects_layout.insertWidget(self.projects_layout.count() - 1, b)
+                if info.archived:
+                    b.setProperty("archived", True)
+                    self.archived_layout.addWidget(b)
+                else:
+                    # active projects go above the "Archived" toggle
+                    idx = self.projects_layout.indexOf(self.archived_toggle)
+                    self.projects_layout.insertWidget(idx, b)
             # restore the checked project, if it still exists
             if selected[0] == TASKS and isinstance(selected[1], str) and selected[1]:
                 if (btn := self._project_buttons.get(selected[1])) is not None:
                     btn.setChecked(True)
             self.group.blockSignals(False)
         self._projects = list(projects)
-        self.empty_projects.setVisible(not projects)
+        active = [p for p in projects if not p.archived]
+        archived = [p for p in projects if p.archived]
+        self.empty_projects.setVisible(not active)
+        self.archived_toggle.setVisible(bool(archived))
+        self.archived_toggle.setText(f"ARCHIVED  {len(archived)}")
+        self._toggle_archived(self.archived_toggle.isChecked())
         for info in projects:
             b = self._project_buttons[info.name]
-            if info.overdue:
+            if info.archived:
+                b.set_badge(0)
+            elif info.overdue:
                 b.set_badge(info.overdue, danger=True)
             else:
                 b.set_badge(info.open, danger=False)
@@ -354,6 +393,10 @@ class Rail(QWidget):
 
     def _project_menu(self, name: str, button: QToolButton, pos: QPoint) -> None:
         menu = QMenu(self)
+        archived = next((p.archived for p in self._projects if p.name == name), False)
+        menu.addAction("Unarchive project" if archived else "Archive project").triggered.connect(
+            lambda: self.archiveProjectRequested.emit(name, not archived)
+        )
         menu.addAction("Rename project…").triggered.connect(
             lambda: self.renameProjectRequested.emit(name)
         )

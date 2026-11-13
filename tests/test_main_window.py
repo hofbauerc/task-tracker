@@ -4,6 +4,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QMessageBox
 
+from task_tracker import lists
 from task_tracker import main_window as mw
 from task_tracker.main_window import DAILY, NOTES, TASKS, MainWindow
 from task_tracker.vault import Kind, Vault, parse_front_matter
@@ -432,3 +433,44 @@ def test_daily_from_template(qtbot, window):
     assert blank.body == ""
     labels = [a.text() for a in window.daily_list.template_menu.actions() if a.text()]
     assert labels[:3] == ["Blank note   (default)", "Meeting", "Standup"]
+
+
+# ------------------------------------------------------------------ archive
+
+
+def test_archive_task_and_done_tasks(qtbot, window):
+    a = window.vault.create(Kind.TASK, "Finished", status="done", completed=TODAY)
+    b = window.vault.create(Kind.TASK, "Also done", status="done", completed=TODAY)
+    c = window.vault.create(Kind.TASK, "Open one", deadline=date(2026, 11, 1))
+    window.refresh_views()
+    assert window.rail.badge(TASKS) == 1
+    window.task_list.archive_done_action.trigger()
+    assert a.archived and b.archived and "archived: true" in a.path.read_text()
+    groups = [
+        window.task_list.tree.topLevelItem(i).data(0, lists.GROUP_ROLE)
+        for i in range(window.task_list.tree.topLevelItemCount())
+    ]
+    assert groups[-1] == "Archived" and "Done" not in groups
+
+    window.open_item(c)
+    window.detail.archive_btn.click()
+    assert c.archived and window.rail.badge(TASKS) == 0  # archived tasks don't count
+    assert "ARCHIVED" in window.detail.kind_label.text()
+    window.toast.action.click()  # undo
+    assert not c.archived and window.rail.badge(TASKS) == 1
+
+
+def test_archive_project(qtbot, window):
+    window.vault.create_project("Old")
+    t = window.vault.create(Kind.TASK, "legacy", project="Old")
+    window.refresh_views()
+    window.archive_project("Old", True)
+    assert window.vault.is_project_archived("Old")
+    assert window.rail.archived_toggle.isVisible() or window.rail.archived_toggle.text()
+    assert "legacy" not in window.task_list.visible_titles()  # hidden from All tasks
+    window.rail.select(TASKS, "Old")
+    assert window.task_list.visible_titles() == ["legacy"]
+    assert "(archived)" in window.task_list.header.title_label.text()
+    assert t.project == "Old"
+    window.archive_project("Old", False)
+    assert not window.vault.is_project_archived("Old")

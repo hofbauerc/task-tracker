@@ -25,8 +25,20 @@ def end_of_week(today: date) -> date:
     return today + timedelta(days=6 - today.weekday())
 
 
+ARCHIVED = "Archived"
+
+
 def is_overdue(task: Item, today: date) -> bool:
-    return task.status != "done" and task.deadline is not None and task.deadline < today
+    return (
+        task.status != "done"
+        and not task.archived
+        and task.deadline is not None
+        and task.deadline < today
+    )
+
+
+def is_open(task: Item) -> bool:
+    return task.status != "done" and not task.archived
 
 
 def overdue_count(tasks: list[Item], today: date) -> int:
@@ -44,6 +56,8 @@ def group_tasks(
     cutoff = today - timedelta(days=DONE_WINDOW_DAYS)
 
     for t in tasks:
+        if t.archived:
+            continue  # shown separately (see TaskList)
         if t.status == "done":
             if show_all_done or (t.completed or today) >= cutoff:
                 groups[DONE].append(t)

@@ -332,3 +332,33 @@ def test_encoded_links_survive_moves(vault, tmp_path):
     d.body = Vault.attachment_snippet(att, d.path) + "\n"
     vault._fix_relative_links(d, d.path.parent, vault.root / "tasks")
     assert d.body == "[a b.pdf](../attachments/2026/11/a%20b.pdf)\n"
+
+
+# ------------------------------------------------------------------ archive
+
+
+def test_archive_projects_and_tasks(vault):
+    from task_tracker.tasks import group_tasks, is_overdue
+
+    vault.create_project("Old")
+    vault.create_project("Live")
+    old_task = vault.create(Kind.TASK, "old", now=NOW, project="Old")
+    live = vault.create(Kind.TASK, "live", now=NOW, project="Live", deadline=date(2026, 11, 1))
+    vault.set_project_archived("Old", True)
+    assert vault.archived_projects() == ["Old"] and vault.active_projects() == ["Live"]
+    assert "archived: true" in (vault.root / "projects/old.md").read_text()
+    assert vault.visible_tasks(None) == [live]
+    assert vault.visible_tasks("Old") == [old_task]  # still visible inside the project
+
+    v2 = Vault(vault.root)
+    v2.scan()
+    assert v2.archived_projects() == ["Old"]
+
+    live.meta["archived"] = True
+    assert not is_overdue(live, date(2026, 11, 13))
+    assert group_tasks([live], date(2026, 11, 13)) == []
+
+    vault.rename_project("Old", "Older")
+    assert vault.archived_projects() == ["Older"]
+    vault.set_project_archived("Older", False)
+    assert vault.archived_projects() == []

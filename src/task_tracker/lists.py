@@ -175,7 +175,7 @@ class TaskDelegate(QStyledItemDelegate):
         paint_status(p, QRectF(r.left() + 8, cy - 8, 16, 16), task.status)
 
         right = r.right() - 8
-        done = task.status == "done"
+        done = task.status == "done" or task.archived
         if done and task.completed:
             right = (
                 paint_chip(
@@ -427,11 +427,28 @@ def _header_item(text: str, group, count: int | None = None) -> QTreeWidgetItem:
 
 
 class TaskList(_ListBase):
+    archiveDoneRequested = Signal(list)  # done, not yet archived tasks in this list
+
     def __init__(self, parent=None):
         super().__init__("All tasks", "New task (Ctrl+T)", parent)
         self.today_fn = date.today
         self.scope: str | None = None  # None = all tasks, "" = Inbox, else project name
-        self._expanded = {T.WAITING: False, T.DONE: False}
+        self._expanded = {T.WAITING: False, T.DONE: False, T.ARCHIVED: False}
+        self._done_tasks: list[Item] = []
+
+        # "…" menu next to "+"
+        self.more_btn = QToolButton()
+        self.more_btn.setObjectName("IconButton")
+        self.more_btn.setToolTip("More")
+        self.more_btn.setIconSize(QSize(18, 18))
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_menu = QMenu(self.more_btn)
+        self.archive_done_action = self.more_menu.addAction("Archive done tasks")
+        self.archive_done_action.triggered.connect(
+            lambda: self.archiveDoneRequested.emit(list(self._done_tasks))
+        )
+        self.more_btn.setMenu(self.more_menu)
+        self.header.layout().insertWidget(self.header.layout().count() - 1, self.more_btn)
 
         self.subtitle = QLabel()
         self.subtitle.setObjectName("SectionSubtitle")
@@ -466,6 +483,7 @@ class TaskList(_ListBase):
     def apply_theme(self) -> None:
         super().apply_theme()
         self._filter_icon.setIcon(icon("search"))
+        self.more_btn.setIcon(icon("more", theme.current().text))
 
     def _remember(self, it: QTreeWidgetItem, expanded: bool) -> None:
         name = it.data(0, GROUP_ROLE)
@@ -487,11 +505,17 @@ class TaskList(_ListBase):
         today = self.today_fn()
         if self.scope and self.scope not in self.vault.projects():
             self.scope = None  # project vanished (deleted/renamed elsewhere)
-        tasks = self.vault.tasks_in(self.scope)
-        self.header.title_label.setText(self.scope_title())
+        tasks = self.vault.visible_tasks(self.scope)
+        title = self.scope_title()
+        if self.scope and self.vault.is_project_archived(self.scope):
+            title += "  (archived)"
+        self.header.title_label.setText(title)
         self.new_btn.setToolTip(f"New task in {self.scope_title()} (Ctrl+T)")
         self.delegate.show_project = not self.scope
-        open_tasks = [t for t in tasks if t.status != "done"]
+        open_tasks = [t for t in tasks if T.is_open(t)]
+        self._done_tasks = [t for t in tasks if t.status == "done" and not t.archived]
+        self.archive_done_action.setText(f"Archive done tasks ({len(self._done_tasks)})")
+        self.archive_done_action.setEnabled(bool(self._done_tasks))
         overdue = sum(1 for t in tasks if T.is_overdue(t, today))
         summary = f"{len(open_tasks)} open"
         if overdue:
@@ -504,7 +528,11 @@ class TaskList(_ListBase):
         scroll = self.tree.verticalScrollBar().value()
         self.tree.blockSignals(True)
         self.tree.clear()
-        for name, group in T.group_tasks(tasks, today, self.show_all_done.isChecked()):
+        groups = T.group_tasks(tasks, today, self.show_all_done.isChecked())
+        archived = sorted((t for t in tasks if t.archived), key=lambda t: -t.mtime)
+        if archived:
+            groups.append((T.ARCHIVED, archived))
+        for name, group in groups:
             head = _header_item(name, name, len(group))
             self.tree.addTopLevelItem(head)
             for task in group:

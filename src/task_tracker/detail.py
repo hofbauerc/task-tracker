@@ -223,6 +223,7 @@ class DetailPane(QStackedWidget):
     titleEditFinished = Signal(object, str)  # item, title before editing
     deleteRequested = Signal(object)
     defaultTemplateToggled = Signal(object, bool)  # template item, on
+    archiveToggled = Signal(object, bool)  # task, archived
     addUpdateRequested = Signal()
     openItemRequested = Signal(object)
 
@@ -272,6 +273,10 @@ class DetailPane(QStackedWidget):
         self.pinned.setObjectName("IconButton")
         self.pinned.setToolTip("Pin to top")
         self.pinned.toggled.connect(self._on_pinned)
+        self.archive_btn = QToolButton()
+        self.archive_btn.setObjectName("IconButton")
+        self.archive_btn.setCheckable(True)
+        self.archive_btn.toggled.connect(self._on_archive)
         self.delete_btn = HoldToDeleteButton()
         self.delete_btn.confirmed.connect(
             lambda: self.item and self.deleteRequested.emit(self.item)
@@ -282,6 +287,7 @@ class DetailPane(QStackedWidget):
         top.addStretch(1)
         top.addWidget(self.add_update)
         top.addWidget(self.pinned)
+        top.addWidget(self.archive_btn)
         top.addWidget(self.delete_btn)
 
         self.title = QLineEdit()
@@ -367,6 +373,7 @@ class DetailPane(QStackedWidget):
         self.add_update.setIcon(icon("plus-circle", "#ffffff", 16))
         self.pinned.setIcon(icon("pin", t.accent if self.pinned.isChecked() else t.muted))
         self.delete_btn.update()
+        self._update_archive_button()
         self.backlinks_toggle.setIcon(icon("link", t.muted, 14))
         for i, s in enumerate(STATUSES):
             self.status.setItemIcon(i, status_icon(s))
@@ -395,6 +402,7 @@ class DetailPane(QStackedWidget):
             self.created,
             self.pinned,
             self.default_template,
+            self.archive_btn,
         )
         for w in widgets:
             w.blockSignals(True)
@@ -409,7 +417,14 @@ class DetailPane(QStackedWidget):
         self.default_template.setVisible(is_template)
         if is_template:
             self.default_template.setChecked(bool(item.meta.get("default")))
-        self.kind_label.setText(KIND_NAMES[item.kind].upper())
+        label = KIND_NAMES[item.kind].upper()
+        self.archive_btn.setVisible(is_task)
+        if is_task:
+            self.archive_btn.setChecked(item.archived)
+            self._update_archive_button()
+            if item.archived:
+                label += "  ·  ARCHIVED"
+        self.kind_label.setText(label)
         if is_task:
             self.status.setCurrentIndex(STATUSES.index(item.status))
             self.deadline.set_date(item.deadline)
@@ -504,6 +519,17 @@ class DetailPane(QStackedWidget):
         py: datetime = dt.toPython()
         self.item.meta["created"] = format_datetime(py)
         self._changed()
+
+    def _update_archive_button(self) -> None:
+        on = self.archive_btn.isChecked()
+        t = theme.current()
+        self.archive_btn.setIcon(icon("archive", t.accent if on else t.muted))
+        self.archive_btn.setToolTip("Unarchive task" if on else "Archive task (Ctrl+E)")
+
+    def _on_archive(self, on: bool) -> None:
+        self._update_archive_button()
+        if self.item is not None:
+            self.archiveToggled.emit(self.item, on)
 
     def _on_default_template(self, on: bool) -> None:
         if self.item is not None:

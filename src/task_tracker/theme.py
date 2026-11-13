@@ -282,6 +282,7 @@ QSplitter::handle:horizontal {{ width: 1px; }}
     color: {t.muted}; background: transparent; font-weight: 500;
 }}
 #RailButton:hover {{ background: {t.hover}; color: {t.text}; }}
+#RailButton[archived="true"] {{ color: {t.faint}; }}
 #RailButton:checked {{ background: {t.accent_soft}; color: {t.accent_text}; font-weight: 600; }}
 
 /* ---------- inputs ---------- */

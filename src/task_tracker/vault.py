@@ -217,6 +217,10 @@ class Item:
     def completed(self) -> date | None:
         return _to_date(self.meta.get("completed"))
 
+    @property
+    def archived(self) -> bool:
+        return bool(self.meta.get("archived"))
+
     # -- pages
     @property
     def pinned(self) -> bool:
@@ -242,6 +246,7 @@ class Vault:
         self.root = Path(root).expanduser().resolve()
         self.items: dict[Path, Item] = {}
         self.project_files: dict[str, Path] = {}  # project name -> projects/<slug>.md
+        self.project_meta: dict[str, dict] = {}  # project name -> front-matter
 
     # ---------------------------------------------------------------- setup / scan
     @staticmethod
@@ -289,14 +294,16 @@ class Vault:
     def scan_projects(self) -> None:
         """Projects are plain containers: projects/<slug>.md holds just the name."""
         self.project_files.clear()
+        self.project_meta.clear()
         base = self.root / PROJECTS_DIR
         if not base.is_dir():
             return
         for path in sorted(base.glob("*.md")):
             meta, _ = parse_front_matter(path.read_text(encoding="utf-8", errors="replace"))
             name = str(meta.get("title") or path.stem).strip()
-            if name:
-                self.project_files.setdefault(name, path.resolve())
+            if name and name not in self.project_files:
+                self.project_files[name] = path.resolve()
+                self.project_meta[name] = meta
 
     def load_file(self, path: Path) -> Item | None:
         """(Re)load one file into the index. Returns None if it is not a vault item."""
@@ -343,6 +350,31 @@ class Vault:
         names = set(self.project_files) | {i.project for i in self.of_kind(Kind.TASK) if i.project}
         return sorted(names, key=str.lower)
 
+    def is_project_archived(self, name: str) -> bool:
+        return bool(self.project_meta.get(name, {}).get("archived"))
+
+    def active_projects(self) -> list[str]:
+        return [p for p in self.projects() if not self.is_project_archived(p)]
+
+    def archived_projects(self) -> list[str]:
+        return [p for p in self.projects() if self.is_project_archived(p)]
+
+    def set_project_archived(self, name: str, archived: bool) -> None:
+        if name not in self.project_files:
+            self.create_project(name)
+        meta = dict(self.project_meta.get(name) or {"title": name})
+        meta["archived"] = True if archived else None
+        path = self.project_files[name]
+        path.write_text(dump_front_matter(meta, ""), encoding="utf-8")
+        self.project_meta[name] = {k: v for k, v in meta.items() if v is not None}
+
+    def visible_tasks(self, project: str | None) -> list[Item]:
+        """Tasks shown for a sidebar scope: All tasks / Inbox hide archived projects."""
+        tasks = self.tasks_in(project)
+        if not project:
+            tasks = [t for t in tasks if not (t.project and self.is_project_archived(t.project))]
+        return tasks
+
     def tasks_in(self, project: str | None) -> list[Item]:
         """Tasks of a project; "" = Inbox (no project); None = all tasks."""
         tasks = self.of_kind(Kind.TASK)
@@ -364,6 +396,7 @@ class Vault:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(dump_front_matter({"title": name}, ""), encoding="utf-8")
         self.project_files[name] = path.resolve()
+        self.project_meta[name] = {"title": name}
         return name
 
     def rename_project(self, old: str, new: str) -> int:
@@ -380,11 +413,15 @@ class Vault:
             task.meta["project"] = new
             self._write(task)
             changed += 1
+        was_archived = self.is_project_archived(old)
+        self.project_meta.pop(old, None)
         path = self.project_files.pop(old, None)
         if path is not None and path.exists():
             path.unlink()
         if merge_into is None:
             self.create_project(new)
+            if was_archived:
+                self.set_project_archived(new, True)
         return changed
 
     def delete_project(self, name: str) -> int:
@@ -394,6 +431,7 @@ class Vault:
             task.meta.pop("project", None)
             self._write(task)
             moved += 1
+        self.project_meta.pop(name, None)
         path = self.project_files.pop(name, None)
         if path is not None and path.exists():
             dest = self._unique(self.root / TRASH_DIR / PROJECTS_DIR / path.name)

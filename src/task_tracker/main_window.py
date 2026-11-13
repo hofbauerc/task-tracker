@@ -25,7 +25,7 @@ from .lists import DailyList, NotesList, SearchView, TaskList
 from .quickadd import ParsedTask, QuickAddDialog
 from .rail import ProjectInfo, Rail
 from .switcher import QuickSwitcher
-from .tasks import add_update_section, is_overdue, overdue_count
+from .tasks import add_update_section, is_open, is_overdue, overdue_count
 from .toast import Toast
 from .vault import (
     DAILY_DIR,
@@ -73,6 +73,7 @@ class MainWindow(QMainWindow):
         self.rail.renameProjectRequested.connect(self.rename_project)
         self.rail.deleteProjectRequested.connect(self.delete_project)
         self.rail.tasksDropped.connect(self.move_tasks)
+        self.rail.archiveProjectRequested.connect(self.archive_project)
 
         # ---- lists
         self.task_list = TaskList()
@@ -102,6 +103,8 @@ class MainWindow(QMainWindow):
         self.detail.metaChanged.connect(self._on_meta)
         self.detail.titleEditFinished.connect(self._on_title_finished)
         self.detail.defaultTemplateToggled.connect(self._on_default_template)
+        self.detail.archiveToggled.connect(lambda item, on: self.archive_tasks([item], on))
+        self.task_list.archiveDoneRequested.connect(lambda tasks: self.archive_tasks(tasks, True))
         self.detail.deleteRequested.connect(lambda item: self.delete_item(item, confirm=False))
         self.detail.addUpdateRequested.connect(self.add_update)
         self.detail.openItemRequested.connect(lambda item: self.open_item(item))
@@ -173,6 +176,7 @@ class MainWindow(QMainWindow):
 
         e = mb.addMenu("&Edit")
         act(e, "Add &update to task", self.add_update, "Ctrl+U")
+        act(e, "&Archive / unarchive task", self._toggle_archive_current, "Ctrl+E")
         act(e, "Rename (focus title)", lambda: self.current and self.detail.focus_title(), "F2")
         act(e, "Move to trash", lambda: self.current and self.delete_item(self.current))
 
@@ -293,13 +297,16 @@ class MainWindow(QMainWindow):
             ts = [t for t in tasks if t.project == name]
             infos.append(
                 ProjectInfo(
-                    name, sum(t.status != "done" for t in ts), sum(is_overdue(t, today) for t in ts)
+                    name,
+                    sum(is_open(t) for t in ts),
+                    sum(is_overdue(t, today) for t in ts),
+                    self.vault.is_project_archived(name),
                 )
             )
         self.rail.set_projects(infos)
         inbox = [t for t in tasks if not t.project]
         self.rail.set_inbox_count(
-            sum(t.status != "done" for t in inbox), sum(is_overdue(t, today) for t in inbox)
+            sum(is_open(t) for t in inbox), sum(is_overdue(t, today) for t in inbox)
         )
         scope = self.task_list.scope
         if scope and scope not in self.vault.projects():
@@ -309,7 +316,7 @@ class MainWindow(QMainWindow):
         self.task_list.refresh()
         self.daily_list.refresh()
         self.notes_list.refresh()
-        self.rail.set_badge(TASKS, overdue_count(self.vault.of_kind(Kind.TASK), self.today()))
+        self.rail.set_badge(TASKS, overdue_count(self.vault.visible_tasks(None), self.today()))
         titles = sorted(
             ({"title": i.title, "kind": i.kind.value} for i in self.vault.all_items()),
             key=lambda d: d["title"].lower(),
@@ -500,6 +507,36 @@ class MainWindow(QMainWindow):
                 f"Added “{item.title}” to {where}", "Open", lambda: self.open_item(item)
             )
         return item
+
+    # ================================================================== archive
+    def archive_tasks(self, tasks: list[Item], archived: bool, undo: bool = True) -> None:
+        changed = [t for t in tasks if self._alive(t) and t.archived != archived]
+        for t in changed:
+            t.meta["archived"] = True if archived else None
+            self.vault.save(t)
+        if not changed:
+            return
+        self.refresh_views()
+        what = f"“{changed[0].title}”" if len(changed) == 1 else f"{len(changed)} tasks"
+        if undo:
+            self.toast.show_message(
+                f"{'Archived' if archived else 'Unarchived'} {what}",
+                "Undo",
+                lambda: self.archive_tasks(changed, not archived, undo=False),
+            )
+
+    def _toggle_archive_current(self) -> None:
+        if self.current is not None and self.current.kind is Kind.TASK:
+            self.archive_tasks([self.current], not self.current.archived)
+
+    def archive_project(self, name: str, archived: bool) -> None:
+        self.vault.set_project_archived(name, archived)
+        self.refresh_views()
+        self.toast.show_message(
+            f"{'Archived' if archived else 'Unarchived'} project “{name}”",
+            "Undo",
+            lambda: (self.vault.set_project_archived(name, not archived), self.refresh_views()),
+        )
 
     def move_tasks(self, paths: list[str], project: str, undo: bool = True) -> None:
         """Move tasks to `project` ("" = Inbox), e.g. after a drag onto the sidebar."""
