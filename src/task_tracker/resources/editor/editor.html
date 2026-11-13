@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>Editor</title>
+<style>
+  :root {
+    --sans: "Inter", "Cantarell", "Ubuntu", "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+  }
+  :root[data-theme="light"] {
+    --bg: #ffffff; --fg: #1f2328; --muted: #8c959f; --panel: #f6f8fa; --border: #d0d7de;
+    --link: #0969da; --unresolved: #a0a7b0; --code: #a0435c; --selection: #b6d6fd;
+    --accent: #0969da; --accent-fg: #ffffff; --search: #fff3a3; --rule: #d8dee4;
+  }
+  :root[data-theme="dark"] {
+    --bg: #1e1f22; --fg: #dcdfe4; --muted: #7d8590; --panel: #2b2d31; --border: #3d4046;
+    --link: #58a6ff; --unresolved: #6e7681; --code: #e8a0b4; --selection: #264f78;
+    --accent: #2f81f7; --accent-fg: #ffffff; --search: #5a4a00; --rule: #3a3d42;
+  }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); }
+  #editor { height: 100%; }
+  .cm-images { padding: 4px 0 8px; }
+  .cm-images img {
+    display: block; max-width: 100%; height: auto; margin: 4px 0;
+    border-radius: 4px; border: 1px solid var(--border); cursor: zoom-in;
+  }
+  .cm-image-broken {
+    color: var(--muted); font-style: italic; font-size: 0.9em;
+    border: 1px dashed var(--border); padding: 6px 10px; border-radius: 4px; display: inline-block;
+  }
+  .cm-wikilink { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+  .cm-wikilink.cm-unresolved { color: var(--unresolved); text-decoration-style: dashed; }
+  .cm-task { cursor: pointer; font-family: var(--mono); color: var(--accent); }
+  .cm-task-done { color: var(--muted); }
+  .cm-date-heading {
+    border-top: 1px solid var(--rule); margin-top: 0.8em; padding-top: 0.3em !important;
+    color: var(--muted);
+  }
+  #overlay {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82); z-index: 1000;
+    display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+  }
+  #overlay[hidden] { display: none; }
+  #overlay img { max-width: 96vw; max-height: 96vh; box-shadow: 0 8px 40px rgba(0,0,0,0.5); }
+</style>
+</head>
+<body>
+<div id="editor"></div>
+<div id="overlay" hidden><img alt=""></div>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>
