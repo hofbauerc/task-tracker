@@ -1,0 +1,222 @@
+from datetime import date, datetime
+
+import pytest
+
+from task_tracker.search import HL_END, HL_START, full_text_search, fuzzy_score, quick_switch
+from task_tracker.tasks import (
+    DONE,
+    LATER,
+    NO_DEADLINE,
+    OVERDUE,
+    THIS_WEEK,
+    TODAY,
+    WAITING,
+    add_update_section,
+    group_tasks,
+    overdue_count,
+)
+from task_tracker.vault import Kind, Vault, parse_front_matter, slugify
+
+NOW = datetime(2026, 11, 13, 14, 32)  # a Friday
+
+
+@pytest.fixture
+def vault(tmp_path):
+    v = Vault(tmp_path)
+    v.ensure_structure()
+    return v
+
+
+def test_slugify():
+    assert slugify("Fix calibration export!") == "fix-calibration-export"
+    assert slugify("Grüße an Müller") == "grusse-an-muller"
+    assert slugify("   ") == "untitled"
+
+
+def test_create_task_writes_front_matter(vault):
+    t = vault.create(Kind.TASK, "Fix: calib export", now=NOW, deadline=date(2026, 11, 20))
+    assert t.path == vault.root / "tasks" / "fix-calib-export.md"
+    meta, body = parse_front_matter(t.path.read_text())
+    assert meta["title"] == "Fix: calib export"
+    assert meta["status"] == "todo"
+    assert meta["deadline"] == date(2026, 11, 20)
+    assert meta["created"] == "2026-11-13T14:32"
+    assert "project" not in meta  # empty values are not written
+    assert body == ""
+
+
+def test_daily_note_path_and_collisions(vault):
+    a = vault.create(Kind.DAILY, "Standup", now=NOW)
+    b = vault.create(Kind.DAILY, "Standup", now=NOW)
+    assert a.path == vault.root / "daily/2026/2026-11-13_1432_standup.md"
+    assert b.path.name == "2026-11-13_1432_standup-2.md"
+
+
+def test_scan_roundtrip(vault):
+    t = vault.create(Kind.TASK, "Task A", now=NOW, project="Calib")
+    t.body = "## 2026-11-13\nhello [[Standup]]\n"
+    vault.save(t)
+    vault.create(Kind.PAGE, "Useful commands", now=NOW)
+    vault.create(Kind.DAILY, "Standup", now=NOW)
+
+    v2 = Vault(vault.root)
+    v2.scan()
+    assert {i.title for i in v2.all_items()} == {"Task A", "Useful commands", "Standup"}
+    task = v2.resolve("task a")
+    assert task.kind is Kind.TASK and task.project == "Calib"
+    assert task.links == ["Standup"]
+    assert v2.projects() == ["Calib"]
+
+
+def test_rename_on_title_change_fixes_image_links(vault):
+    d = vault.create(Kind.DAILY, "Old", now=NOW)
+    img = vault.save_attachment(b"png", "png", now=NOW)
+    d.body = f"![]({Vault.relative_link(img, d.path)})\n"
+    vault.save(d)
+    assert "../../attachments/2026/11/2026-11-13_143200.png" in d.body
+
+    d.meta["title"] = "New title"
+    d.meta["created"] = "2025-01-02T08:00"  # moves to daily/2025/
+    vault.save(d)
+    assert d.path == vault.root / "daily/2025/2025-01-02_0800_new-title.md"
+    assert not (vault.root / "daily/2026/2026-11-13_1432_old.md").exists()
+    # same directory depth -> link unchanged and still valid
+    assert (d.path.parent / "../../attachments/2026/11/2026-11-13_143200.png").resolve() == img
+
+
+def test_rename_task_does_not_clobber_existing(vault):
+    vault.create(Kind.TASK, "Alpha", now=NOW)
+    b = vault.create(Kind.TASK, "Beta", now=NOW)
+    b.meta["title"] = "Alpha"
+    vault.save(b)
+    assert b.path.name == "alpha-2.md"
+    vault.save(b)  # saving again must not keep renaming
+    assert b.path.name == "alpha-2.md"
+
+
+def test_attachment_naming(vault):
+    a = vault.save_attachment(b"1", "PNG", now=NOW)
+    b = vault.save_attachment(b"2", "png", now=NOW)
+    assert a.name == "2026-11-13_143200.png"
+    assert b.name == "2026-11-13_143200_2.png"
+
+
+def test_copy_attachment_keeps_format(vault, tmp_path):
+    src = tmp_path / "photo.JPG"
+    src.write_bytes(b"jpg")
+    dest = vault.copy_attachment(src, now=NOW)
+    assert dest.suffix == ".jpg" and dest.read_bytes() == b"jpg" and src.exists()
+
+
+def test_delete_moves_to_trash(vault):
+    d = vault.create(Kind.DAILY, "Gone", now=NOW)
+    dest = vault.delete(d)
+    assert dest == vault.root / ".trash/daily/2026/2026-11-13_1432_gone.md"
+    assert dest.exists() and not d.path.exists()
+    assert d not in vault.all_items()
+
+
+def test_backlinks_and_rename_links(vault):
+    task = vault.create(Kind.TASK, "Fix export", now=NOW)
+    d = vault.create(Kind.DAILY, "Standup", now=NOW)
+    d.body = "Talked about [[fix export]] and [[Fix export|the export]].\n"
+    vault.save(d)
+    links = vault.backlinks(task)
+    assert [i for i, _ in links] == [d]
+    assert "Talked about" in links[0][1]
+    assert vault.count_links_to("Fix export") == 1
+
+    changed = vault.rename_links("Fix export", "Fix YAML export", exclude=task)
+    assert changed == 1
+    assert d.body == "Talked about [[Fix YAML export]] and [[Fix YAML export|the export]].\n"
+    assert "[[Fix YAML export]]" in d.path.read_text()
+
+
+def test_set_status_completed(vault):
+    t = vault.create(Kind.TASK, "T", now=NOW)
+    vault.set_status(t, "done", today=date(2026, 11, 13))
+    assert t.completed == date(2026, 11, 13)
+    vault.set_status(t, "todo")
+    assert t.completed is None
+
+
+def test_invalid_front_matter_is_tolerated(vault):
+    p = vault.root / "notes" / "broken.md"
+    p.write_text("---\ntitle: [unclosed\n---\nbody")
+    item = vault.load_file(p)
+    assert item.title == "broken"
+
+
+# ------------------------------------------------------------------ grouping
+
+
+def test_group_tasks(vault):
+    today = date(2026, 11, 11)  # Wednesday; week ends Sunday 15th
+
+    def mk(title, **meta):
+        return vault.create(Kind.TASK, title, now=NOW, **meta)
+
+    mk("over", deadline=date(2026, 11, 10))
+    mk("today", deadline=today)
+    mk("week", deadline=date(2026, 11, 15))
+    mk("later", deadline=date(2026, 11, 16))
+    mk("none")
+    mk("wait", status="waiting", deadline=date(2026, 11, 1))
+    mk("done-recent", status="done", completed=date(2026, 11, 1))
+    mk("done-old", status="done", completed=date(2026, 9, 1))
+
+    groups = dict(group_tasks(vault.of_kind(Kind.TASK), today))
+    assert [t.title for t in groups[OVERDUE]] == ["over"]
+    assert [t.title for t in groups[TODAY]] == ["today"]
+    assert [t.title for t in groups[THIS_WEEK]] == ["week"]
+    assert [t.title for t in groups[LATER]] == ["later"]
+    assert [t.title for t in groups[NO_DEADLINE]] == ["none"]
+    assert [t.title for t in groups[WAITING]] == ["wait"]
+    assert [t.title for t in groups[DONE]] == ["done-recent"]
+    all_done = dict(group_tasks(vault.of_kind(Kind.TASK), today, show_all_done=True))[DONE]
+    assert [t.title for t in all_done] == ["done-recent", "done-old"]
+    assert overdue_count(vault.of_kind(Kind.TASK), today) == 2  # incl. waiting
+
+
+def test_add_update_section():
+    today = date(2026, 11, 13)
+    body, cur = add_update_section("", today)
+    assert body == "## 2026-11-13\n" and cur == len(body)
+
+    body, cur = add_update_section("## 2026-11-10\nold stuff\n", today)
+    assert body == "## 2026-11-10\nold stuff\n\n## 2026-11-13\n"
+    assert cur == len(body)
+
+    existing = "## 2026-11-13\nfirst\n\n## 2026-11-14\nfuture\n"
+    body, cur = add_update_section(existing, today)
+    assert body == existing
+    assert body[:cur].endswith("first")
+
+
+# ------------------------------------------------------------------ search
+
+
+def test_full_text_search(vault):
+    a = vault.create(Kind.DAILY, "Standup", now=NOW)
+    a.body = "Lidar extrinsics are blocked.\nAsk Markus.\n"
+    vault.save(a)
+    b = vault.create(Kind.TASK, "Lidar calibration", now=NOW)
+    hits = full_text_search(vault.all_items(), "lidar markus")
+    assert [h.item for h in hits] == [a]
+    assert f"{HL_START}Lidar{HL_END}" in hits[0].snippet
+    assert hits[0].offset == 0
+    assert {h.item for h in full_text_search(vault.all_items(), "LIDAR")} == {a, b}
+    assert full_text_search(vault.all_items(), "lidar", kinds={Kind.TASK})[0].item is b
+
+
+def test_fuzzy():
+    assert fuzzy_score("calib exp", "Fix calibration export") is not None
+    assert fuzzy_score("xyz", "Fix calibration export") is None
+    assert fuzzy_score("fix", "Fix it") > fuzzy_score("fix", "Prefix something long")
+
+
+def test_quick_switch_order(vault):
+    vault.create(Kind.TASK, "Fix calibration export", now=NOW)
+    vault.create(Kind.PAGE, "Calendar ideas", now=NOW)
+    res = quick_switch(vault.all_items(), "calib")
+    assert res[0].title == "Fix calibration export"
