@@ -11,8 +11,8 @@ inline. Agreed in a design interview on 2026-11-13.
   `QWebChannel`. The JS bundle is built with npm + esbuild and **committed**
   (`src/task_tracker/resources/editor/`), so installs need no Node and never
   load anything from a CDN.
-- Distributed as a self-contained `.deb` (own Python + venv under
-  `/opt/task-tracker`), targeting Ubuntu 24.04 and newer.
+- Distributed as a self-contained `.deb` (own standalone Python with the app
+  installed into it under `/opt/task-tracker`), targeting Ubuntu 24.04 and newer.
 
 ## Content types
 
@@ -127,9 +127,13 @@ badge on the Tasks rail item. No notifications, no tray.
 ## Packaging
 
 - `packaging/build-deb.sh` builds `task-tracker_<version>_amd64.deb` inside the
-  devcontainer: standalone CPython (python-build-standalone via uv) + venv with
-  the app wheel under `/opt/task-tracker`, launcher `/usr/bin/task-tracker`,
-  `.desktop` entry and icon.
+  devcontainer: standalone CPython (python-build-standalone via uv, relocatable)
+  with the locked dependencies and the app wheel installed directly into it under
+  `/opt/task-tracker/python`, launcher `/usr/bin/task-tracker`, `.desktop` entry
+  and icon. No venv, because venvs hard-code absolute build paths.
+- `packaging/trim_pyside.py` keeps only the Qt modules/plugins the app uses and
+  the Qt libraries they link against (ldd closure): ~135 MB .deb, ~480 MB installed.
+- The build runs a GUI smoke test of the staged tree under Xvfb.
 - Ships an AppArmor profile (`/etc/apparmor.d/task-tracker`) so QtWebEngine's
   Chromium sandbox works with Ubuntu's user-namespace restrictions.
 - `Depends:` lists the Qt system libraries, with t64 alternatives
