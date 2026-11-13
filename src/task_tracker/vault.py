@@ -60,15 +60,19 @@ def parse_front_matter(text: str) -> tuple[dict, str]:
         return {}, text
     if not isinstance(meta, dict):
         return {}, text
-    return meta, text[m.end() :]
+    body = text[m.end() :]
+    if body.startswith("\r\n"):  # the blank separator line written by dump_front_matter
+        body = body[2:]
+    elif body.startswith("\n"):
+        body = body[1:]
+    return meta, body
 
 
 def dump_front_matter(meta: dict, body: str) -> str:
     clean = {k: v for k, v in meta.items() if v is not None and v != ""}
     head = yaml.safe_dump(clean, sort_keys=False, allow_unicode=True, width=1000)
-    if body and not body.startswith("\n"):
-        body = "\n" + body
-    return f"---\n{head}---\n{body}"
+    sep = "\n" if body else ""  # one blank line between front-matter and text
+    return f"---\n{head}---\n{sep}{body}"
 
 
 def format_datetime(dt: datetime) -> str:
@@ -421,6 +425,15 @@ class Vault:
             shutil.move(str(item.path), dest)
         self.items.pop(item.path, None)
         return dest
+
+    def restore(self, trashed: Path, original: Path) -> Item | None:
+        """Undo `delete`: move a trashed file back (to a free name near `original`)."""
+        if not trashed.exists():
+            return None
+        target = self._unique(original)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(trashed), target)
+        return self.load_file(target)
 
     # ---------------------------------------------------------------- links
     def rename_links(self, old_title: str, new_title: str, exclude: Item | None = None) -> int:

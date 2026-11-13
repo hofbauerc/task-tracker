@@ -25,6 +25,7 @@ from .lists import DailyList, NotesList, SearchView, TaskList
 from .rail import ProjectInfo, Rail
 from .switcher import QuickSwitcher
 from .tasks import add_update_section, is_overdue, overdue_count
+from .toast import Toast
 from .vault import DAILY_DIR, NOTES_DIR, PROJECTS_DIR, TASKS_DIR, Item, Kind, Vault
 
 TASKS, DAILY, NOTES, SEARCH = range(4)
@@ -102,6 +103,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.rail)
         row.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
+        self.toast = Toast(central)
 
         # ---- timers
         self._save_timer = QTimer(self, singleShot=True, interval=1000)
@@ -446,7 +448,9 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self._dirty.discard(item)
-        self.vault.delete(item)
+        original = item.path
+        was_current = item is self.current
+        trashed = self.vault.delete(item)
         self._back = [i for i in self._back if i is not item]
         self._fwd = [i for i in self._fwd if i is not item]
         if item is self.current:
@@ -454,7 +458,23 @@ class MainWindow(QMainWindow):
             self.editor.set_document(None, "")
             self.detail.show_empty()
         self.refresh_views()
-        self.statusBar().showMessage(f"Moved “{item.title}” to .trash", 5000)
+        self.toast.show_message(
+            f"Moved “{item.title}” to trash",
+            "Undo",
+            lambda: self.undo_delete(trashed, original, was_current),
+        )
+
+    def undo_delete(self, trashed: Path, original: Path, reopen: bool = True) -> Item | None:
+        item = self.vault.restore(trashed, original)
+        if item is None:
+            self.toast.show_message("Could not restore: the file is no longer in .trash")
+            return None
+        self.refresh_views()
+        self._reset_watches()
+        if reopen:
+            self.open_item(item)
+        self.toast.show_message(f"Restored “{item.title}”", ms=3000)
+        return item
 
     # ================================================================== editing / saving
     def _on_text(self, doc_id: int, text: str) -> None:
@@ -574,7 +594,7 @@ class MainWindow(QMainWindow):
             if item is self.current:
                 self.current = None
                 self.detail.show_empty()
-                self.statusBar().showMessage(f"“{item.title}” was removed outside the app", 6000)
+                self.toast.show_message(f"“{item.title}” was removed outside the app")
         for path in on_disk & known:
             item = self.vault.items[path]
             try:

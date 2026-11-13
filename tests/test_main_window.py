@@ -338,3 +338,17 @@ def test_hold_to_delete(qtbot, window, monkeypatch):
     assert (window.vault.root / ".trash/notes/hold-me.md").exists()
     assert window.current is None
     assert asked == []
+
+
+def test_undo_delete(qtbot, window):
+    item = window.new_item(Kind.TASK, "Oops")
+    item.body = "keep me\n"
+    window.vault.save(item)
+    window.delete_item(item, confirm=False)
+    assert window.toast.isVisible() and window.toast.action.text() == "Undo"
+    assert not (window.vault.root / "tasks/oops.md").exists()
+    window.toast.action.click()
+    restored = window.vault.resolve("Oops")
+    assert restored is not None and restored.body == "keep me\n"
+    assert (window.vault.root / "tasks/oops.md").exists()
+    assert window.current is restored

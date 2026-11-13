@@ -269,3 +269,10 @@ def test_delete_project_moves_tasks_to_inbox(vault):
     assert t.project == "" and "project:" not in t.path.read_text()
     assert vault.projects() == []
     assert (vault.root / ".trash/projects/old.md").exists()
+
+
+def test_front_matter_body_roundtrip(vault):
+    from task_tracker.vault import dump_front_matter
+
+    for body in ("", "x", "x\n", "\nstarts blank\n", "\n\ntwo blanks"):
+        assert parse_front_matter(dump_front_matter({"title": "t"}, body)) == ({"title": "t"}, body)

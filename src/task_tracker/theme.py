@@ -260,6 +260,17 @@ QSplitter::handle:horizontal {{ width: 1px; }}
     background: {t.hover}; border-radius: 9px; padding: 2px 9px;
 }}
 
+/* ---------- toast ---------- */
+#Toast {{
+    background: {t.text}; border-radius: 10px;
+}}
+#ToastText {{ color: {t.base}; font-weight: 500; }}
+#ToastAction {{
+    background: transparent; border: none; color: {t.accent_soft}; font-weight: 700;
+    padding: 4px 10px;
+}}
+#ToastAction:hover {{ background: rgba(127,127,127,0.25); border-radius: 6px; }}
+
 /* ---------- rail buttons ---------- */
 #RailButton {{
     text-align: left; border: none; border-radius: 8px; padding: 7px 10px;
