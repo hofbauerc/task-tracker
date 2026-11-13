@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -27,6 +28,7 @@ from .rail import ProjectInfo, Rail
 from .switcher import QuickSwitcher
 from .tasks import add_update_section, is_open, is_overdue, overdue_count
 from .toast import Toast
+from .tray import TrayController
 from .vault import (
     DAILY_DIR,
     ITEM_DIRS,
@@ -140,6 +142,17 @@ class MainWindow(QMainWindow):
         self.watcher.directoryChanged.connect(lambda _: self._fs_timer.start())
         self.watcher.fileChanged.connect(lambda _: self._fs_timer.start())
 
+        self._quitting = False
+        self.tray = TrayController(
+            self,
+            open_task=self._open_from_tray,
+            show_window=self.show_and_raise,
+            quick_add=self.quick_add,
+            quit_app=self.quit_app,
+        )
+        if self.tray.available:
+            # closing dialogs while the window is hidden must not end the app
+            QApplication.instance().setQuitOnLastWindowClosed(False)
         self._build_menus()
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.apply_theme())
         self.apply_theme()
@@ -172,7 +185,7 @@ class MainWindow(QMainWindow):
         act(f, "&Open vault…", self.choose_vault)
         act(f, "Show vault folder", self._show_vault_folder)
         f.addSeparator()
-        act(f, "&Quit", self.close, "Ctrl+Q")
+        act(f, "&Quit", self.quit_app, "Ctrl+Q")
 
         e = mb.addMenu("&Edit")
         act(e, "Add &update to task", self.add_update, "Ctrl+U")
@@ -194,6 +207,13 @@ class MainWindow(QMainWindow):
 
         v = mb.addMenu("&View")
         act(v, "Toggle &dark mode", self.toggle_theme, "Ctrl+Shift+L")
+        keep = QAction("Keep running in the top bar when closed", self, checkable=True)
+        keep.setChecked(self.close_to_tray())
+        keep.setEnabled(self.tray.available)
+        if not self.tray.available:
+            keep.setToolTip("No top-bar/tray area available in this session")
+        keep.toggled.connect(lambda on: self.settings.setValue("tray/close_to_tray", on))
+        v.addAction(keep)
         theme_menu = v.addMenu("&Theme")
         group = QActionGroup(self)
         current = self.theme_mode()
@@ -243,6 +263,41 @@ class MainWindow(QMainWindow):
             self.rail.select(TASKS, scope)
         else:
             self.set_section(section)
+
+    # ================================================================== tray
+    def close_to_tray(self) -> bool:
+        return str(self.settings.value("tray/close_to_tray", "true")).lower() == "true"
+
+    def show_and_raise(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _open_from_tray(self, task: Item) -> None:
+        self.show_and_raise()
+        if self._alive(task):
+            self.open_item(task)
+
+    def quit_app(self) -> None:
+        self._quitting = True
+        self.close()
+
+    def _flush_editor(self, then) -> None:
+        """Pull the editor's latest text, save everything, then call `then()`."""
+        item = self.current
+        if not self.editor.is_ready or item is None:
+            self.save_dirty()
+            then()
+            return
+
+        def finish(text):
+            if isinstance(text, str) and self._alive(item) and text != item.body:
+                item.body = text
+                self._dirty.add(item)
+            self.save_dirty()
+            then()
+
+        self.editor.page().runJavaScript("window.editorApi.getText()", 0, finish)
 
     # ================================================================== theme
     def theme_mode(self) -> str:
@@ -317,6 +372,8 @@ class MainWindow(QMainWindow):
         self.daily_list.refresh()
         self.notes_list.refresh()
         self.rail.set_badge(TASKS, overdue_count(self.vault.visible_tasks(None), self.today()))
+        if hasattr(self, "tray"):
+            self.tray.update(self.vault.visible_tasks(None), self.today())
         titles = sorted(
             ({"title": i.title, "kind": i.kind.value} for i in self.vault.all_items()),
             key=lambda d: d["title"].lower(),
@@ -787,18 +844,25 @@ class MainWindow(QMainWindow):
 
     # ================================================================== closing
     def closeEvent(self, event):  # noqa: N802
+        if self.tray.available and self.close_to_tray() and not self._quitting:
+            # keep running in the top bar
+            event.ignore()
+            self._flush_editor(self.hide)
+            if not self.settings.value("tray/notified"):
+                self.settings.setValue("tray/notified", True)
+                self.tray.notify(
+                    "Task Tracker is still running",
+                    "Find it in the top bar. Use Quit there (or Ctrl+Q) to exit.",
+                )
+            return
         if not self._close_ready and self.editor.is_ready and self.current is not None:
             event.ignore()
-            item = self.current
 
-            def finish(text):
-                if isinstance(text, str) and self._alive(item) and text != item.body:
-                    item.body = text
-                    self._dirty.add(item)
+            def done():
                 self._close_ready = True
                 self.close()
 
-            self.editor.page().runJavaScript("window.editorApi.getText()", 0, finish)
+            self._flush_editor(done)
             return
         self.save_dirty()
         self.settings.setValue("window/geometry", self.saveGeometry())
@@ -807,3 +871,5 @@ class MainWindow(QMainWindow):
         scope = self.task_list.scope
         self.settings.setValue("window/scope", "\x00" if scope is None else scope)
         super().closeEvent(event)
+        if self.tray.available:
+            QTimer.singleShot(0, QApplication.instance().quit)

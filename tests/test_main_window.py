@@ -474,3 +474,34 @@ def test_archive_project(qtbot, window):
     assert t.project == "Old"
     window.archive_project("Old", False)
     assert not window.vault.is_project_archived("Old")
+
+
+# ------------------------------------------------------------------ tray
+
+
+def test_tray_menu_lists_due_tasks(qtbot, window):
+    window.vault.create(Kind.TASK, "Late report", deadline=date(2026, 11, 10))
+    window.vault.create(Kind.TASK, "Review MR", deadline=TODAY, project="Admin")
+    window.vault.create(Kind.TASK, "Plan week", deadline=date(2026, 11, 15))
+    window.vault.create(Kind.TASK, "Someday")
+    window.vault.create(Kind.TASK, "Old", deadline=date(2026, 11, 1), archived=True)
+    window.refresh_views()
+    tray = window.tray
+    assert tray.summary == "1 overdue · 1 due today"
+    texts = [a.text() for a in tray.menu.actions()]
+    assert texts[0] == "1 overdue · 1 due today"
+    assert any(t.startswith("Late report") for t in texts)
+    assert "Review MR   · Admin" in texts
+    assert any(t.startswith("Plan week") for t in texts)
+    assert not any("Someday" in t or t.startswith("Old") for t in texts)
+    assert texts[-4:] == ["Quick add task…", "Open Task Tracker", "", "Quit Task Tracker"]
+    # clicking a task opens it
+    action = next(a for a in tray.menu.actions() if a.text().startswith("Late report"))
+    action.trigger()
+    assert window.current.title == "Late report"
+
+
+def test_badge_icon():
+    from task_tracker.tray import badge_icon
+
+    assert not badge_icon(0).isNull() and not badge_icon(3).isNull()
