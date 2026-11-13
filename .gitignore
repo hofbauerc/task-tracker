@@ -8,3 +8,6 @@ build/
 .ruff_cache/
 editor/node_modules/
 packaging/out/
+
+# local test vault while developing
+.vault/
