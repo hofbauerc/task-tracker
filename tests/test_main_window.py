@@ -283,6 +283,66 @@ def test_opening_task_switches_to_its_project(qtbot, window):
     assert window.rail.current() == (TASKS, "SLAM")
 
 
+def test_notes_in_project_view(qtbot, window):
+    window.vault.create_project("Calibration")
+    task = window.vault.create(Kind.TASK, "Check intrinsics", project="Calibration")
+    note = window.vault.create(Kind.PAGE, "Sensor specs", project="Calibration")
+    window.vault.create(Kind.PAGE, "Elsewhere")
+    window.refresh_views()
+
+    window.rail.select(TASKS, "Calibration")
+    tree = window.task_list.tree
+    assert tree.topLevelItem(0).text(0) == lists.NOTES_GROUP
+    assert window.task_list.visible_titles() == ["Sensor specs", "Check intrinsics"]
+    assert window.task_list.new_note_action.isVisible()
+
+    # opening the note keeps the project view and shows the project chip
+    window.open_item(note)
+    assert window.rail.current() == (TASKS, "Calibration")
+    assert window.task_list.tree.selectedItems()[0].data(0, lists.ITEM_ROLE) is note
+    assert not window.detail.project.isHidden()
+    assert window.detail.project.currentText() == "Calibration"
+
+    # a new note from the project view lands in the project and stays in view
+    created = window.new_item(Kind.PAGE, "Meeting log")
+    assert created.project == "Calibration"
+    assert "project: Calibration" in created.path.read_text()
+    assert window.rail.current() == (TASKS, "Calibration")
+    assert "Meeting log" in window.task_list.visible_titles()
+
+    # All tasks and Inbox show no notes group
+    window.rail.select(TASKS, None)
+    assert window.task_list.visible_titles() == ["Check intrinsics"]
+    assert not window.task_list.new_note_action.isVisible()
+    window.rail.select(TASKS, "")
+    assert window.task_list.visible_titles() == []
+
+    # a note created from the Notes section has no project
+    window.set_section(NOTES)
+    loose = window.new_item(Kind.PAGE, "Scratch")
+    assert loose.project == ""
+
+    # changing a note's project via the chip moves it out of the project view
+    window.open_item(note)
+    window.detail.project.setCurrentText("")
+    assert note.project == ""
+    assert "project:" not in note.path.read_text()
+    window.rail.select(TASKS, "Calibration")
+    assert "Sensor specs" not in window.task_list.visible_titles()
+    assert task.project == "Calibration"
+
+
+def test_drag_note_onto_project(qtbot, window):
+    window.vault.create_project("Calibration")
+    note = window.vault.create(Kind.PAGE, "Sensor specs")
+    window.refresh_views()
+    window.move_tasks([str(note.path)], "Calibration", undo=False)
+    assert note.project == "Calibration"
+    window.move_tasks([str(note.path)], "")
+    assert note.project == ""
+    assert "no project" in window.toast.label.text()
+
+
 def test_rename_and_delete_project(qtbot, window, monkeypatch):
     from PySide6.QtWidgets import QInputDialog
 

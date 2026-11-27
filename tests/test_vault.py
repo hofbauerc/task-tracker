@@ -253,6 +253,21 @@ def test_rename_project_moves_tasks(vault):
     assert (vault.root / "projects/calibration.md").exists()
 
 
+def test_notes_belong_to_projects(vault):
+    note = vault.create(Kind.PAGE, "Sensor specs", now=NOW, project="Calibration")
+    vault.create(Kind.PAGE, "Loose idea", now=NOW)
+    assert vault.projects() == ["Calibration"]  # a note alone makes the project known
+    assert vault.notes_in("Calibration") == [note]
+    assert vault.tasks_in("Calibration") == []
+
+    assert vault.rename_project("Calibration", "Calib") == 1
+    assert note.project == "Calib" and "project: Calib" in note.path.read_text()
+
+    assert vault.delete_project("Calib") == 1
+    assert note.project == "" and "project:" not in note.path.read_text()
+    assert note.path.exists()
+
+
 def test_rename_project_merge(vault):
     vault.create_project("A")
     vault.create_project("B")

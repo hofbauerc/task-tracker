@@ -20,7 +20,7 @@ inline. Agreed in a design interview on 2026-11-13.
 |---|---|---|---|
 | **Task** | title | dated log (`## YYYY-MM-DD` sections) | status, deadline, project, created, completed |
 | **Daily note** | title | yes — several titled notes per day | title, created |
-| **Page** ("overall note") | title | no — refined in place | title, created, pinned |
+| **Page** ("overall note") | title | no — refined in place | title, created, pinned, project |
 
 ### Tasks
 - `deadline`: optional, date only.
@@ -32,13 +32,19 @@ inline. Agreed in a design interview on 2026-11-13.
 - Marking done sets `completed: YYYY-MM-DD`; reopening removes it.
 
 ### Projects
-- Plain containers for tasks (no page or status). `projects/<slug>.md` stores the
-  name so a project can exist before it has tasks; tasks link via `project:`.
+- Plain containers for tasks and notes (no page or status). `projects/<slug>.md`
+  stores the name so a project can exist before it has tasks; tasks and notes link
+  via `project:`.
 - Sidebar lists **All tasks**, **Inbox** (tasks without project) and every project
   with its open-task count (red overdue count when any are overdue).
 - Selecting a project scopes the task list (same urgency groups); `+` / `Ctrl+T`
-  creates the task inside it. Right-click a project to rename (tasks follow; renaming
-  onto an existing name merges) or delete (tasks move to the Inbox, file to `.trash`).
+  creates the task inside it. Right-click a project to rename (tasks and notes follow;
+  renaming onto an existing name merges) or delete (tasks move to the Inbox, notes
+  lose the project, file to `.trash`).
+- A project's notes appear in a collapsible **Notes** group above its tasks (pinned
+  first, then last edited); opening one keeps the project view. *New note in this
+  project* (`…` menu) or `Ctrl+Shift+N` while a project is open creates the note
+  inside it. All tasks and Inbox show no notes.
 
 ### Archive
 - Tasks: archive toggle in the detail header (`Ctrl+E`) and *Archive done tasks*
@@ -64,7 +70,8 @@ inline. Agreed in a design interview on 2026-11-13.
   template can be marked as default.
 
 ### Pages
-- Undated titled documents. Flat list: pinned first, then by last edit.
+- Undated titled documents. Flat list: pinned first, then by last edit; rows show
+  the note's project. Optional project chip in the detail header (see *Projects*).
 
 ## Vault layout (files are the single source of truth, no database)
 
@@ -144,8 +151,8 @@ Three panes:
 - `Ctrl+N` new item in current section, `Ctrl+T` new task, `Ctrl+Shift+D`
   new daily note.
 - Renaming an item offers to update `[[links]]` that point to it.
-- Task rows show checklist progress (`✓ 2/5`) and can be dragged onto a project or
-  the Inbox in the sidebar.
+- Task rows show checklist progress (`✓ 2/5`). Task and note rows can be dragged
+  onto a project or the Inbox in the sidebar (a note dropped on Inbox loses its project).
 - Deleting is a 1-second hold on the trash button; a toast offers **Undo**.
 - **Delete** asks for confirmation and moves the file to `<vault>/.trash/`.
 

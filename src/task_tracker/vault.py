@@ -346,8 +346,8 @@ class Vault:
                 self._write(t)
 
     def projects(self) -> list[str]:
-        """All project names: those with a project file plus any used by a task."""
-        names = set(self.project_files) | {i.project for i in self.of_kind(Kind.TASK) if i.project}
+        """All project names: those with a project file plus any used by a task or note."""
+        names = set(self.project_files) | {i.project for i in self._project_members() if i.project}
         return sorted(names, key=str.lower)
 
     def is_project_archived(self, name: str) -> bool:
@@ -375,6 +375,14 @@ class Vault:
             tasks = [t for t in tasks if not (t.project and self.is_project_archived(t.project))]
         return tasks
 
+    def notes_in(self, project: str) -> list[Item]:
+        """Notes (pages) that belong to a project."""
+        return [p for p in self.of_kind(Kind.PAGE) if p.project == project]
+
+    def _project_members(self) -> list[Item]:
+        """Items that can belong to a project: tasks and notes."""
+        return [i for i in self.items.values() if i.kind in (Kind.TASK, Kind.PAGE)]
+
     def tasks_in(self, project: str | None) -> list[Item]:
         """Tasks of a project; "" = Inbox (no project); None = all tasks."""
         tasks = self.of_kind(Kind.TASK)
@@ -400,7 +408,7 @@ class Vault:
         return name
 
     def rename_project(self, old: str, new: str) -> int:
-        """Rename a project; moves its tasks along. Returns the number of tasks changed."""
+        """Rename a project; its tasks and notes follow. Returns the number of items changed."""
         new = new.strip()
         if not new:
             raise ValueError("project name is empty")
@@ -409,10 +417,11 @@ class Vault:
         )
         new = merge_into or new
         changed = 0
-        for task in self.tasks_in(old):
-            task.meta["project"] = new
-            self._write(task)
-            changed += 1
+        for item in self._project_members():
+            if item.project == old:
+                item.meta["project"] = new
+                self._write(item)
+                changed += 1
         was_archived = self.is_project_archived(old)
         self.project_meta.pop(old, None)
         path = self.project_files.pop(old, None)
@@ -425,12 +434,15 @@ class Vault:
         return changed
 
     def delete_project(self, name: str) -> int:
-        """Delete a project; its tasks move to the Inbox. Returns the number of tasks moved."""
+        """Delete a project; its tasks move to the Inbox and its notes lose the project.
+
+        Returns the number of items changed."""
         moved = 0
-        for task in self.tasks_in(name):
-            task.meta.pop("project", None)
-            self._write(task)
-            moved += 1
+        for item in self._project_members():
+            if item.project == name:
+                item.meta.pop("project", None)
+                self._write(item)
+                moved += 1
         self.project_meta.pop(name, None)
         path = self.project_files.pop(name, None)
         if path is not None and path.exists():

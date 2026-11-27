@@ -39,6 +39,7 @@ TASK_MIME = "application/x-task-tracker-task"
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 2  # group name on header rows
 ROW_ROLE = Qt.ItemDataRole.UserRole + 3  # dict with display data
+NOTES_GROUP = "Notes"  # a project's notes, shown above its tasks
 
 
 KIND_NAMES = {Kind.TASK: "Task", Kind.DAILY: "Daily", Kind.PAGE: "Note", Kind.TEMPLATE: "Template"}
@@ -169,6 +170,10 @@ class TaskDelegate(QStyledItemDelegate):
             return
 
         task: Item = index.data(ITEM_ROLE)
+        if task.kind is Kind.PAGE:
+            self._paint_note(p, option, task)
+            p.restore()
+            return
         today = self.today_fn()
         r = paint_row_background(p, option)
         cy = r.center().y()
@@ -236,6 +241,33 @@ class TaskDelegate(QStyledItemDelegate):
         )
         p.drawText(title_rect, Qt.AlignmentFlag.AlignVCenter, title)
         p.restore()
+
+    def _paint_note(self, p: QPainter, option, page: Item) -> None:
+        """A note row inside a project view: note icon, title, last edit."""
+        t = theme.current()
+        r = paint_row_background(p, option)
+        cy = r.center().y()
+        icon("pin" if page.pinned else "notes", t.accent if page.pinned else t.muted, 16).paint(
+            p, int(r.left() + 8), int(cy - 8), 16, 16
+        )
+        f_when = _font(option.font, 0.85)
+        when = relative_time(page.mtime)
+        w = QFontMetrics(f_when).horizontalAdvance(when)
+        right = r.right() - 8
+        p.setFont(f_when)
+        p.setPen(QColor(t.faint))
+        p.drawText(QRectF(right - w, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, when)
+        right -= w + 10
+        p.setFont(option.font)
+        p.setPen(QColor(t.text))
+        title_rect = QRectF(r.left() + 32, r.top(), max(10, right - r.left() - 34), r.height())
+        p.drawText(
+            title_rect,
+            Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(option.font).elidedText(
+                page.title, Qt.TextElideMode.ElideRight, int(title_rect.width())
+            ),
+        )
 
 
 class DailyDelegate(QStyledItemDelegate):
@@ -310,7 +342,8 @@ class NoteDelegate(QStyledItemDelegate):
         p.setFont(f_sub)
         p.setPen(QColor(t.faint))
         preview = " ".join(page.body.split())[:120] or "Empty note"
-        sub = f"{relative_time(page.mtime)}  ·  {preview}"
+        where = f"{page.project}  ·  " if page.project else ""
+        sub = f"{relative_time(page.mtime)}  ·  {where}{preview}"
         p.drawText(
             QRectF(r.left() + 12, r.top() + 24, r.width() - 20, 18),
             Qt.AlignmentFlag.AlignVCenter,
@@ -408,7 +441,9 @@ class _TaskTree(_GroupTree):
         return [TASK_MIME]
 
     def mimeData(self, items):  # noqa: N802
-        paths = [str(i.data(0, ITEM_ROLE).path) for i in items if i.data(0, ITEM_ROLE)]
+        paths = [
+            str(i.data(0, ITEM_ROLE).path) for i in items if i.data(0, ITEM_ROLE)
+        ]  # tasks, notes
         mime = QMimeData()
         mime.setData(TASK_MIME, "\n".join(paths).encode())
         mime.setText("\n".join(i.text(0) for i in items))
@@ -428,6 +463,7 @@ def _header_item(text: str, group, count: int | None = None) -> QTreeWidgetItem:
 
 class TaskList(_ListBase):
     archiveDoneRequested = Signal(list)  # done, not yet archived tasks in this list
+    newNoteRequested = Signal()  # a new note in the open project
 
     def __init__(self, parent=None):
         super().__init__("All tasks", "New task (Ctrl+T)", parent)
@@ -443,6 +479,8 @@ class TaskList(_ListBase):
         self.more_btn.setIconSize(QSize(18, 18))
         self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.more_menu = QMenu(self.more_btn)
+        self.new_note_action = self.more_menu.addAction("New note in this project")
+        self.new_note_action.triggered.connect(self.newNoteRequested)
         self.archive_done_action = self.more_menu.addAction("Archive done tasks")
         self.archive_done_action.triggered.connect(
             lambda: self.archiveDoneRequested.emit(list(self._done_tasks))
@@ -511,6 +549,7 @@ class TaskList(_ListBase):
             title += "  (archived)"
         self.header.title_label.setText(title)
         self.new_btn.setToolTip(f"New task in {self.scope_title()} (Ctrl+T)")
+        self.new_note_action.setVisible(bool(self.scope))
         self.delegate.show_project = not self.scope
         open_tasks = [t for t in tasks if T.is_open(t)]
         self._done_tasks = [t for t in tasks if t.status == "done" and not t.archived]
@@ -524,11 +563,17 @@ class TaskList(_ListBase):
         needle = self.filter.text().strip().lower()
         if needle:
             tasks = [t for t in tasks if needle in t.title.lower()]
+        notes = []
+        if self.scope:  # a real project (not All tasks / Inbox)
+            notes = sorted(self.vault.notes_in(self.scope), key=lambda p: (not p.pinned, -p.mtime))
+            notes = [n for n in notes if needle in n.title.lower()]
 
         scroll = self.tree.verticalScrollBar().value()
         self.tree.blockSignals(True)
         self.tree.clear()
         groups = T.group_tasks(tasks, today, self.show_all_done.isChecked())
+        if notes:
+            groups.insert(0, (NOTES_GROUP, notes))
         archived = sorted((t for t in tasks if t.archived), key=lambda t: -t.mtime)
         if archived:
             groups.append((T.ARCHIVED, archived))
@@ -538,7 +583,8 @@ class TaskList(_ListBase):
             for task in group:
                 row = QTreeWidgetItem([task.title])
                 row.setData(0, ITEM_ROLE, task)
-                row.setToolTip(0, f"{task.title}\nStatus: {task.status}")
+                tip = f"Status: {task.status}" if task.kind is Kind.TASK else "Note"
+                row.setToolTip(0, f"{task.title}\n{tip}")
                 head.addChild(row)
             head.setExpanded(self._expanded.get(name, True))
         self.tree.blockSignals(False)

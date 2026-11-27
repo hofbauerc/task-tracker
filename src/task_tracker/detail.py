@@ -409,8 +409,9 @@ class DetailPane(QStackedWidget):
         if not self.title.hasFocus():
             self.title.setText(item.title)
         is_task, is_daily, is_page = (item.kind is k for k in (Kind.TASK, Kind.DAILY, Kind.PAGE))
-        for w in (self.status, self.deadline, self.project, self.add_update):
+        for w in (self.status, self.deadline, self.add_update):
             w.setVisible(is_task)
+        self.project.setVisible(is_task or is_page)
         self.created.setVisible(is_daily)
         self.pinned.setVisible(is_page)
         is_template = item.kind is Kind.TEMPLATE
@@ -428,10 +429,13 @@ class DetailPane(QStackedWidget):
         if is_task:
             self.status.setCurrentIndex(STATUSES.index(item.status))
             self.deadline.set_date(item.deadline)
-            if not self.project.hasFocus():
-                self.project.clear()
-                self.project.addItems(projects)
-                self.project.setCurrentText(item.project)
+        if (is_task or is_page) and not self.project.hasFocus():
+            self.project.lineEdit().setPlaceholderText(
+                "Inbox (no project)" if is_task else "No project"
+            )
+            self.project.clear()
+            self.project.addItems(projects)
+            self.project.setCurrentText(item.project)
         if is_daily:
             c = item.created
             self.created.setDateTime(

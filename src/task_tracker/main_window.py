@@ -89,6 +89,7 @@ class MainWindow(QMainWindow):
         for lst in (self.task_list, self.daily_list, self.notes_list):
             lst.itemActivated.connect(lambda item: self.open_item(item))
         self.task_list.newRequested.connect(lambda: self.new_item(Kind.TASK))
+        self.task_list.newNoteRequested.connect(lambda: self.new_item(Kind.PAGE))
         self.daily_list.newRequested.connect(lambda: self.new_item(Kind.DAILY))
         self.daily_list.newFromTemplate.connect(self.new_daily)
         self.daily_list.editTemplate.connect(lambda tpl: self.open_item(tpl))
@@ -420,6 +421,13 @@ class MainWindow(QMainWindow):
             scope = self.task_list.scope
             if item.kind is Kind.TASK and scope is not None and item.project != scope:
                 self.rail.select(TASKS, item.project)  # its project (or Inbox)
+            elif (
+                item.kind is Kind.PAGE
+                and self.rail.currentRow() == TASKS
+                and scope
+                and item.project == scope
+            ):
+                pass  # a note of the open project: stay in the project view
             else:
                 self.set_section(SECTION_FOR_KIND[item.kind])
         for lst in (self.task_list, self.daily_list, self.notes_list):
@@ -486,8 +494,11 @@ class MainWindow(QMainWindow):
 
     def _new_item(self, kind: Kind, title: str | None = None) -> Item:
         meta = {}
-        if kind is Kind.TASK and self.task_list.scope:
-            meta["project"] = self.task_list.scope  # new task lands in the open project
+        scope = self.task_list.scope
+        if kind is Kind.TASK and scope:
+            meta["project"] = scope  # new task lands in the open project
+        elif kind is Kind.PAGE and scope and self.rail.currentRow() == TASKS:
+            meta["project"] = scope  # so does a note created from a project view
         item = self.vault.create(kind, title or DEFAULT_TITLES[kind], **meta)
         self.refresh_views()
         self.open_item(item)
@@ -521,15 +532,19 @@ class MainWindow(QMainWindow):
 
     def delete_project(self, name: str) -> None:
         n = len(self.vault.tasks_in(name))
+        m = len(self.vault.notes_in(name))
+        details = []
+        if n:
+            details.append(f"Its {n} task{'s' if n != 1 else ''} will move to the Inbox.")
+        if m:
+            details.append(
+                f"Its {m} note{'s' if m != 1 else ''} will keep existing without a project."
+            )
         answer = QMessageBox.question(
             self,
             "Delete project",
             f"Delete the project “{name}”?\n\n"
-            + (
-                f"Its {n} task{'s' if n != 1 else ''} will move to the Inbox."
-                if n
-                else "It has no tasks."
-            ),
+            + ("\n".join(details) or "It has no tasks or notes."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
         )
         if answer != QMessageBox.StandardButton.Yes:
@@ -596,11 +611,12 @@ class MainWindow(QMainWindow):
         )
 
     def move_tasks(self, paths: list[str], project: str, undo: bool = True) -> None:
-        """Move tasks to `project` ("" = Inbox), e.g. after a drag onto the sidebar."""
+        """Move tasks or notes to `project` ("" = Inbox / no project), e.g. after a drag
+        onto the sidebar."""
         moved: list[tuple[Item, str]] = []
         for raw in paths:
             task = self.vault.items.get(Path(raw).resolve())
-            if task is None or task.kind is not Kind.TASK or task.project == project:
+            if task is None or task.kind not in (Kind.TASK, Kind.PAGE) or task.project == project:
                 continue
             moved.append((task, task.project))
             task.meta["project"] = project or None
@@ -610,7 +626,11 @@ class MainWindow(QMainWindow):
         self.refresh_views()
         if self.current is not None:
             self.detail.refresh_fields(self.vault.projects())
-        what = f"“{moved[0][0].title}”" if len(moved) == 1 else f"{len(moved)} tasks"
+        what = f"“{moved[0][0].title}”" if len(moved) == 1 else f"{len(moved)} items"
+        if not project and all(t.kind is Kind.PAGE for t, _ in moved):
+            where = "no project"
+        else:
+            where = project or "Inbox"
         if undo:
 
             def restore():
@@ -620,7 +640,7 @@ class MainWindow(QMainWindow):
                         self.vault.save(task)
                 self.refresh_views()
 
-            self.toast.show_message(f"Moved {what} to {project or 'Inbox'}", "Undo", restore)
+            self.toast.show_message(f"Moved {what} to {where}", "Undo", restore)
 
     def new_in_section(self) -> None:
         section = self.rail.currentRow()
