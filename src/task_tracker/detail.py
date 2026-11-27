@@ -147,10 +147,16 @@ class HoldToDeleteButton(QToolButton):
         self._anim.finished.connect(self._on_finished)
 
     def _animate(self, target: float, full_ms: int) -> None:
+        start = self.progress
         self._anim.stop()
-        self._anim.setStartValue(self.progress)
+        # Reconfiguring a used animation makes Qt re-emit valueChanged at its old
+        # currentTime, which would clobber `progress` (e.g. jump straight to 1.0 and
+        # delete instantly). Keep those spurious updates out.
+        self._anim.blockSignals(True)
+        self._anim.setStartValue(start)
         self._anim.setEndValue(target)
-        self._anim.setDuration(max(1, int(full_ms * abs(target - self.progress))))
+        self._anim.setDuration(max(1, int(full_ms * abs(target - start))))
+        self._anim.blockSignals(False)
         self._anim.start()
 
     def _on_value(self, v) -> None:
@@ -166,6 +172,8 @@ class HoldToDeleteButton(QToolButton):
 
     def mousePressEvent(self, e):  # noqa: N802
         if e.button() == Qt.MouseButton.LeftButton:
+            # Always start from an empty ring, even if a previous hold is still rewinding.
+            self.progress = 0.0
             self._holding = True
             self._animate(1.0, self.HOLD_MS)
             e.accept()

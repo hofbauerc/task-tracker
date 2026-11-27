@@ -1,3 +1,4 @@
+import time
 from datetime import date, datetime
 
 import pytest
@@ -392,9 +393,26 @@ def test_hold_to_delete(qtbot, window, monkeypatch):
     qtbot.waitUntil(lambda: btn.progress == 0.0, timeout=2000)
     assert item.path.exists()
 
-    # full hold -> moved to trash, no dialog
+    # partial hold, release, re-press while the ring rewinds: the hold must start over
+    monkeypatch.setattr(HoldToDeleteButton, "HOLD_MS", 5000)
+    qtbot.mousePress(btn, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: btn.progress >= 0.05, timeout=4000)
+    qtbot.mouseRelease(btn, Qt.MouseButton.LeftButton)
+    assert btn.progress > 0
+    qtbot.mousePress(btn, Qt.MouseButton.LeftButton)
+    assert btn.progress == 0.0
+    qtbot.wait(100)
+    assert item.path.exists() and 0 < btn.progress < 0.5
+    qtbot.mouseRelease(btn, Qt.MouseButton.LeftButton)
+    monkeypatch.setattr(HoldToDeleteButton, "HOLD_MS", 300)
+    qtbot.waitUntil(lambda: btn.progress == 0.0, timeout=2000)
+    assert item.path.exists()
+
+    # full hold -> moved to trash after the whole hold time, no dialog
+    start = time.monotonic()
     qtbot.mousePress(btn, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: not item.path.exists(), timeout=3000)
+    assert time.monotonic() - start >= 0.25
     qtbot.mouseRelease(btn, Qt.MouseButton.LeftButton)
     assert (window.vault.root / ".trash/notes/hold-me.md").exists()
     assert window.current is None
