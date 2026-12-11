@@ -221,6 +221,10 @@ class Item:
     def archived(self) -> bool:
         return bool(self.meta.get("archived"))
 
+    @property
+    def urgent(self) -> bool:
+        return bool(self.meta.get("urgent"))
+
     # -- pages
     @property
     def pinned(self) -> bool:

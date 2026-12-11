@@ -164,7 +164,9 @@ class TaskDelegate(QStyledItemDelegate):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         group = index.data(GROUP_ROLE)
         if group:
-            color = {T.OVERDUE: t.danger, T.TODAY: t.accent}.get(group, t.muted)
+            color = {T.URGENT: t.danger, T.OVERDUE: t.danger, T.TODAY: t.accent}.get(
+                group, t.muted
+            )
             paint_group_header(p, option, group, index.data(ROW_ROLE), color)
             p.restore()
             return
@@ -230,12 +232,16 @@ class TaskDelegate(QStyledItemDelegate):
             )
             right -= w + 10
 
+        left = r.left() + 32
+        if task.urgent and not done:
+            icon("flag", t.danger, 14).paint(p, int(left), int(cy - 7), 14, 14)
+            left += 19
         f = QFont(option.font)
         if done:
             f.setStrikeOut(True)
         p.setFont(f)
         p.setPen(QColor(t.faint if done else t.text))
-        title_rect = QRectF(r.left() + 32, r.top(), max(10, right - r.left() - 34), r.height())
+        title_rect = QRectF(left, r.top(), max(10, right - left - 2), r.height())
         title = QFontMetrics(f).elidedText(
             task.title, Qt.TextElideMode.ElideRight, int(title_rect.width())
         )
@@ -584,6 +590,8 @@ class TaskList(_ListBase):
                 row = QTreeWidgetItem([task.title])
                 row.setData(0, ITEM_ROLE, task)
                 tip = f"Status: {task.status}" if task.kind is Kind.TASK else "Note"
+                if task.kind is Kind.TASK and task.urgent:
+                    tip += "  ·  urgent"
                 row.setToolTip(0, f"{task.title}\n{tip}")
                 head.addChild(row)
             head.setExpanded(self._expanded.get(name, True))

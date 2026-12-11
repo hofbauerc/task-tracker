@@ -232,6 +232,7 @@ class DetailPane(QStackedWidget):
     deleteRequested = Signal(object)
     defaultTemplateToggled = Signal(object, bool)  # template item, on
     archiveToggled = Signal(object, bool)  # task, archived
+    urgentToggled = Signal(object, bool)  # task, urgent
     addUpdateRequested = Signal()
     openItemRequested = Signal(object)
 
@@ -281,6 +282,10 @@ class DetailPane(QStackedWidget):
         self.pinned.setObjectName("IconButton")
         self.pinned.setToolTip("Pin to top")
         self.pinned.toggled.connect(self._on_pinned)
+        self.urgent_btn = QToolButton()
+        self.urgent_btn.setObjectName("IconButton")
+        self.urgent_btn.setCheckable(True)
+        self.urgent_btn.toggled.connect(self._on_urgent)
         self.archive_btn = QToolButton()
         self.archive_btn.setObjectName("IconButton")
         self.archive_btn.setCheckable(True)
@@ -295,6 +300,7 @@ class DetailPane(QStackedWidget):
         top.addStretch(1)
         top.addWidget(self.add_update)
         top.addWidget(self.pinned)
+        top.addWidget(self.urgent_btn)
         top.addWidget(self.archive_btn)
         top.addWidget(self.delete_btn)
 
@@ -382,6 +388,7 @@ class DetailPane(QStackedWidget):
         self.pinned.setIcon(icon("pin", t.accent if self.pinned.isChecked() else t.muted))
         self.delete_btn.update()
         self._update_archive_button()
+        self._update_urgent_button()
         self.backlinks_toggle.setIcon(icon("link", t.muted, 14))
         for i, s in enumerate(STATUSES):
             self.status.setItemIcon(i, status_icon(s))
@@ -411,6 +418,7 @@ class DetailPane(QStackedWidget):
             self.pinned,
             self.default_template,
             self.archive_btn,
+            self.urgent_btn,
         )
         for w in widgets:
             w.blockSignals(True)
@@ -428,9 +436,14 @@ class DetailPane(QStackedWidget):
             self.default_template.setChecked(bool(item.meta.get("default")))
         label = KIND_NAMES[item.kind].upper()
         self.archive_btn.setVisible(is_task)
+        self.urgent_btn.setVisible(is_task)
         if is_task:
             self.archive_btn.setChecked(item.archived)
             self._update_archive_button()
+            self.urgent_btn.setChecked(item.urgent)
+            self._update_urgent_button()
+            if item.urgent:
+                label += "  ·  URGENT"
             if item.archived:
                 label += "  ·  ARCHIVED"
         self.kind_label.setText(label)
@@ -542,6 +555,19 @@ class DetailPane(QStackedWidget):
         self._update_archive_button()
         if self.item is not None:
             self.archiveToggled.emit(self.item, on)
+
+    def _update_urgent_button(self) -> None:
+        on = self.urgent_btn.isChecked()
+        t = theme.current()
+        self.urgent_btn.setIcon(icon("flag", t.danger if on else t.muted))
+        self.urgent_btn.setToolTip(
+            "Not urgent (Ctrl+Shift+U)" if on else "Mark urgent — shown on top (Ctrl+Shift+U)"
+        )
+
+    def _on_urgent(self, on: bool) -> None:
+        self._update_urgent_button()
+        if self.item is not None:
+            self.urgentToggled.emit(self.item, on)
 
     def _on_default_template(self, on: bool) -> None:
         if self.item is not None:

@@ -46,6 +46,7 @@ _PATHS = {
     "more": '<circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/>'
     '<circle cx="18.5" cy="12" r="1.2"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
+    "flag": '<path d="M5.5 21V4.5"/><path d="M5.5 4.5h11l-2.5 4 2.5 4h-11"/>',
 }
 
 

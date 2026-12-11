@@ -85,6 +85,12 @@ class TrayController(QObject):
 
     def update(self, tasks: list[Item], today: date) -> None:
         open_tasks = [t for t in tasks if T.is_open(t) and t.status != "waiting"]
+        urgent = sorted(
+            (t for t in open_tasks if t.urgent),
+            key=lambda t: (t.deadline or date.max, t.title.lower()),
+        )
+        overdue_all = [t for t in open_tasks if T.is_overdue(t, today)]
+        open_tasks = [t for t in open_tasks if not t.urgent]  # listed once, under Urgent
         overdue = sorted(
             (t for t in open_tasks if T.is_overdue(t, today)), key=lambda t: t.deadline
         )
@@ -96,8 +102,10 @@ class TrayController(QObject):
         )
 
         parts = []
-        if overdue:
-            parts.append(f"{len(overdue)} overdue")
+        if urgent:
+            parts.append(f"{len(urgent)} urgent")
+        if overdue_all:
+            parts.append(f"{len(overdue_all)} overdue")
         if due_today:
             parts.append(f"{len(due_today)} due today")
         self.summary = " · ".join(parts) or "Nothing due today"
@@ -106,12 +114,20 @@ class TrayController(QObject):
         m.clear()
         head = m.addAction(self.summary)
         head.setEnabled(False)
-        for label, group in (("Overdue", overdue), ("Today", due_today), ("This week", this_week)):
+        sections = (
+            ("Urgent", urgent),
+            ("Overdue", overdue),
+            ("Today", due_today),
+            ("This week", this_week),
+        )
+        for label, group in sections:
             if not group:
                 continue
             m.addSection(label)
             for task in group[:MAX_PER_GROUP]:
-                when = "" if task.deadline == today else f"   {task.deadline:%a %m-%d}"
+                when = (
+                    "" if task.deadline in (None, today) else f"   {task.deadline:%a %m-%d}"
+                )
                 proj = f"   · {task.project}" if task.project else ""
                 act = QAction(status_icon(task.status), f"{task.title}{when}{proj}", m)
                 act.triggered.connect(lambda _=False, t=task: self.open_task(t))
@@ -126,5 +142,5 @@ class TrayController(QObject):
         m.addAction("Quit Task Tracker").triggered.connect(self.quit_app)
 
         if self.tray is not None:
-            self.tray.setIcon(badge_icon(len(overdue)))
+            self.tray.setIcon(badge_icon(len(overdue_all)))
             self.tray.setToolTip(f"Task Tracker — {self.summary}")

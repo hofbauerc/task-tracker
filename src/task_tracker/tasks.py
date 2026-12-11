@@ -9,6 +9,7 @@ from .vault import Item
 
 DONE_WINDOW_DAYS = 30
 
+URGENT = "Urgent"
 OVERDUE = "Overdue"
 TODAY = "Today"
 THIS_WEEK = "This week"
@@ -17,7 +18,7 @@ NO_DEADLINE = "No deadline"
 WAITING = "Waiting"
 DONE = "Done"
 
-GROUP_ORDER = (OVERDUE, TODAY, THIS_WEEK, LATER, NO_DEADLINE, WAITING, DONE)
+GROUP_ORDER = (URGENT, OVERDUE, TODAY, THIS_WEEK, LATER, NO_DEADLINE, WAITING, DONE)
 
 
 def end_of_week(today: date) -> date:
@@ -41,6 +42,11 @@ def is_open(task: Item) -> bool:
     return task.status != "done" and not task.archived
 
 
+def is_urgent(task: Item) -> bool:
+    """Flagged urgent and still actionable (not done, waiting or archived)."""
+    return task.urgent and is_open(task) and task.status != "waiting"
+
+
 def overdue_count(tasks: list[Item], today: date) -> int:
     return sum(1 for t in tasks if is_overdue(t, today))
 
@@ -61,6 +67,8 @@ def group_tasks(
         if t.status == "done":
             if show_all_done or (t.completed or today) >= cutoff:
                 groups[DONE].append(t)
+        elif is_urgent(t):
+            groups[URGENT].append(t)
         elif t.status == "waiting":
             groups[WAITING].append(t)
         elif t.deadline is None:
@@ -75,9 +83,9 @@ def group_tasks(
             groups[LATER].append(t)
 
     def by_deadline(t: Item):
-        return (t.deadline or date.max, t.title.lower())
+        return (not t.urgent, t.deadline or date.max, t.title.lower())  # urgent waiting first
 
-    for name in (OVERDUE, TODAY, THIS_WEEK, LATER, WAITING):
+    for name in (URGENT, OVERDUE, TODAY, THIS_WEEK, LATER, WAITING):
         groups[name].sort(key=by_deadline)
     groups[NO_DEADLINE].sort(key=lambda t: t.created, reverse=True)
     groups[DONE].sort(key=lambda t: (t.completed or date.min, t.title.lower()), reverse=True)

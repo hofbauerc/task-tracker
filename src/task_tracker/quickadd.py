@@ -26,6 +26,7 @@ class ParsedTask:
     deadline: date | None
     new_project: bool = False
     bad_date: str | None = None
+    urgent: bool = False
 
 
 def parse_when(token: str, today: date) -> date | None:
@@ -101,6 +102,12 @@ def parse(text: str, projects: list[str], today: date) -> ParsedTask:
     if project is not None:
         new_project = not any(p.lower() == project.lower() for p in projects)
 
+    urgent = False
+    m = re.search(r"(?:^|\s)!!(?=\s|$)", rest)  # standalone "!!" marks the task urgent
+    if m:
+        urgent = True
+        rest = rest[: m.start()] + " " + rest[m.end() :]
+
     deadline = None
     bad = None
     m = re.search(r"(?:^|\s)!(\S+)", rest)
@@ -112,7 +119,7 @@ def parse(text: str, projects: list[str], today: date) -> ParsedTask:
             rest = rest[: m.start()] + " " + rest[m.end() :]
 
     title = " ".join(rest.split())
-    return ParsedTask(title, project, deadline, new_project, bad)
+    return ParsedTask(title, project, deadline, new_project, bad, urgent)
 
 
 class QuickAddDialog(QDialog):
@@ -140,7 +147,7 @@ class QuickAddDialog(QDialog):
         self.preview.setTextFormat(Qt.TextFormat.RichText)
         hint = QLabel(
             "<b>#project</b> &nbsp; <b>!today</b> <b>!tomorrow</b> <b>!fri</b> "
-            "<b>!20.11.</b> <b>!+3d</b> <b>!2w</b> &nbsp;·&nbsp; "
+            "<b>!20.11.</b> <b>!+3d</b> <b>!2w</b> &nbsp; <b>!!</b> urgent &nbsp;·&nbsp; "
             "Enter adds · Ctrl+Enter adds and opens · Esc closes"
         )
         hint.setObjectName("Hint")
@@ -190,6 +197,8 @@ class QuickAddDialog(QDialog):
             if p.deadline < self.today:
                 fg, bg = (t.danger, t.danger_soft)
             parts.append(self._chip(f"Due {p.deadline:%a %Y-%m-%d}", fg, bg))
+        if p.urgent:
+            parts.append(self._chip("Urgent", t.danger, t.danger_soft))
         if p.bad_date:
             parts.append(self._chip(f"can't read date “{p.bad_date}”", t.danger, t.danger_soft))
         title = p.title or "<i>title…</i>"

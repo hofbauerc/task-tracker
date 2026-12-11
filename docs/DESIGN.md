@@ -18,7 +18,7 @@ inline. Agreed in a design interview on 2026-11-13.
 
 | Type | Identity | Dated? | Metadata |
 |---|---|---|---|
-| **Task** | title | dated log (`## YYYY-MM-DD` sections) | status, deadline, project, created, completed |
+| **Task** | title | dated log (`## YYYY-MM-DD` sections) | status, deadline, project, urgent, created, completed |
 | **Daily note** | title | yes — several titled notes per day | title, created |
 | **Page** ("overall note") | title | no — refined in place | title, created, pinned, project |
 
@@ -26,7 +26,10 @@ inline. Agreed in a design interview on 2026-11-13.
 - `deadline`: optional, date only.
 - `status`: `todo` | `in-progress` | `waiting` | `done`.
 - `project`: optional; see *Projects* below.
-- No priority, no structured subtasks (use `- [ ]` in the text), no recurrence.
+- `urgent`: optional flag (flag button in the detail header, `Ctrl+Shift+U`). Open
+  urgent tasks form an **Urgent** group at the top of the list (by deadline) with a red
+  flag; waiting urgent tasks stay in *Waiting*, sorted first. No other priorities.
+- No structured subtasks (use `- [ ]` in the text), no recurrence.
 - Description is a dated log. **Add update** jumps to today's `## YYYY-MM-DD`
   heading, creating it at the end if missing (one section per task per day).
 - Marking done sets `completed: YYYY-MM-DD`; reopening removes it.
@@ -58,6 +61,7 @@ inline. Agreed in a design interview on 2026-11-13.
 - One line: `Fix export #Calibration !fri`. `#project` matches known names (spaces
   allowed), `#"quoted name"`, or creates a new project. `!today`, `!tomorrow`, `!fri`,
   `!nextweek`, `!+3d`, `!2w`, `!20.11.`, `!20.11.2026`, `!11-20`, `!2026-11-20`.
+  A standalone `!!` marks the task urgent.
 - Enter adds and keeps the dialog open; Ctrl+Enter adds and opens the task.
 
 ### Daily notes
@@ -137,7 +141,7 @@ Three panes:
 1. **Left rail**: Tasks / Daily / Notes (`Ctrl+1/2/3`). Tasks shows an
    overdue-count badge.
 2. **Middle list**
-   - Tasks: project filter + title filter; groups *Overdue* (red), *Today*,
+   - Tasks: project filter + title filter; groups *Urgent* (red), *Overdue* (red), *Today*,
      *This week* (Mon–Sun), *Later*, *No deadline*, then collapsible *Waiting*
      and *Done* (last 30 days by default, "show all" toggle; sorted by
      completion date).
@@ -167,7 +171,7 @@ Three panes:
 
 Red overdue items, highlighted Today / This week groups, overdue badges. On desktops
 with a tray/AppIndicator area (Ubuntu's top bar) the app shows an icon with the
-overdue count and a menu of overdue / today / this-week tasks, Quick add, Open and
+overdue count and a menu of urgent / overdue / today / this-week tasks, Quick add, Open and
 Quit; closing the window keeps it running there (toggle under *View*).
 
 ## Packaging
@@ -202,5 +206,5 @@ and pytest-qt (under Xvfb).
 
 ## Out of scope for v1
 
-Desktop notifications, priorities, recurrence, tags, OCR of images, git auto-commit, attachment cleanup
+Desktop notifications, priority levels, recurrence, tags, OCR of images, git auto-commit, attachment cleanup
 tool, tabs/multiple windows, Today view, weekly report export.

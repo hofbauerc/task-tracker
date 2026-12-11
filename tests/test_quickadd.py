@@ -53,3 +53,11 @@ def test_parse_plain_and_bad_date():
     assert p.bad_date == "someday" and p.title == "Call Bob !someday"
     p = parse("Issue #42 tracker", [], TODAY)  # '#42' becomes a project; acceptable
     assert p.project == "42"
+
+
+def test_parse_urgent():
+    p = parse("Call vendor !! #admin !fri", PROJECTS, TODAY)
+    assert (p.title, p.project, p.deadline, p.urgent) == ("Call vendor", "Admin", TODAY, True)
+    p = parse("!! Fix build", PROJECTS, TODAY)
+    assert (p.title, p.urgent, p.bad_date) == ("Fix build", True, None)
+    assert not parse("Wow!! nice", PROJECTS, TODAY).urgent  # only a standalone !!

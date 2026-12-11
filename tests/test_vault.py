@@ -377,3 +377,26 @@ def test_archive_projects_and_tasks(vault):
     assert vault.archived_projects() == ["Older"]
     vault.set_project_archived("Older", False)
     assert vault.archived_projects() == []
+
+
+def test_urgent_tasks_group_on_top(vault):
+    from task_tracker.tasks import OVERDUE, URGENT, WAITING, is_urgent
+
+    today = date(2026, 11, 13)
+    vault.create(Kind.TASK, "late", deadline=date(2026, 11, 1))
+    u1 = vault.create(Kind.TASK, "urgent later", urgent=True, deadline=date(2026, 12, 1))
+    u2 = vault.create(Kind.TASK, "urgent no date", urgent=True)
+    u3 = vault.create(Kind.TASK, "urgent soon", urgent=True, deadline=date(2026, 11, 10))
+    vault.create(Kind.TASK, "urgent done", urgent=True, status="done", completed=today)
+    w1 = vault.create(Kind.TASK, "blocked", status="waiting")
+    w2 = vault.create(Kind.TASK, "blocked urgent", status="waiting", urgent=True)
+    vault.create(Kind.TASK, "urgent archived", urgent=True, archived=True)
+
+    groups = group_tasks(vault.of_kind(Kind.TASK), today)
+    assert groups[0][0] == URGENT
+    assert [t.title for t in groups[0][1]] == [u3.title, u1.title, u2.title]  # by deadline
+    by_name = dict(groups)
+    assert [t.title for t in by_name[OVERDUE]] == ["late"]  # urgent overdue only once
+    assert by_name[WAITING] == [w2, w1]  # waiting stays waiting, urgent first
+    assert not is_urgent(w2)
+    assert "urgent: true" in u1.path.read_text()

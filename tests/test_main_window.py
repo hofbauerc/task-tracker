@@ -538,6 +538,27 @@ def test_archive_task_and_done_tasks(qtbot, window):
     assert not c.archived and window.rail.badge(TASKS) == 1
 
 
+def test_mark_task_urgent(qtbot, window):
+    window.vault.create(Kind.TASK, "Due today", deadline=TODAY)
+    t = window.vault.create(Kind.TASK, "Someday")
+    window.refresh_views()
+    assert window.task_list.visible_titles() == ["Due today", "Someday"]
+
+    window.open_item(t)
+    assert window.detail.urgent_btn.isVisible() and not window.detail.urgent_btn.isChecked()
+    window.detail.urgent_btn.click()
+    assert t.urgent and "urgent: true" in t.path.read_text()
+    assert "URGENT" in window.detail.kind_label.text()
+    tree = window.task_list.tree
+    assert tree.topLevelItem(0).data(0, lists.GROUP_ROLE) == "Urgent"
+    assert window.task_list.visible_titles() == ["Someday", "Due today"]
+
+    window._toggle_urgent_current()  # Ctrl+Shift+U
+    assert not t.urgent and "urgent" not in t.path.read_text()
+    assert not window.detail.urgent_btn.isChecked()
+    assert window.task_list.visible_titles() == ["Due today", "Someday"]
+
+
 def test_archive_project(qtbot, window):
     window.vault.create_project("Old")
     t = window.vault.create(Kind.TASK, "legacy", project="Old")
@@ -577,6 +598,18 @@ def test_tray_menu_lists_due_tasks(qtbot, window):
     action = next(a for a in tray.menu.actions() if a.text().startswith("Late report"))
     action.trigger()
     assert window.current.title == "Late report"
+
+
+def test_tray_menu_lists_urgent_first(qtbot, window):
+    window.vault.create(Kind.TASK, "Late report", deadline=date(2026, 11, 10))
+    window.vault.create(Kind.TASK, "Fire", urgent=True, deadline=date(2026, 11, 10))
+    window.vault.create(Kind.TASK, "Hotfix", urgent=True)
+    window.refresh_views()
+    tray = window.tray
+    assert tray.summary == "2 urgent · 2 overdue"
+    texts = [a.text() for a in tray.menu.actions()]
+    assert texts[1:4] == ["Urgent", "Fire   Tue 11-10", "Hotfix"]
+    assert sum(t.startswith("Fire") for t in texts) == 1  # not repeated under Overdue
 
 
 def test_badge_icon():

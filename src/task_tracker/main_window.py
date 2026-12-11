@@ -107,6 +107,7 @@ class MainWindow(QMainWindow):
         self.detail.titleEditFinished.connect(self._on_title_finished)
         self.detail.defaultTemplateToggled.connect(self._on_default_template)
         self.detail.archiveToggled.connect(lambda item, on: self.archive_tasks([item], on))
+        self.detail.urgentToggled.connect(self.set_urgent)
         self.task_list.archiveDoneRequested.connect(lambda tasks: self.archive_tasks(tasks, True))
         self.detail.deleteRequested.connect(lambda item: self.delete_item(item, confirm=False))
         self.detail.addUpdateRequested.connect(self.add_update)
@@ -191,6 +192,7 @@ class MainWindow(QMainWindow):
         e = mb.addMenu("&Edit")
         act(e, "Add &update to task", self.add_update, "Ctrl+U")
         act(e, "&Archive / unarchive task", self._toggle_archive_current, "Ctrl+E")
+        act(e, "Mark task &urgent / not urgent", self._toggle_urgent_current, "Ctrl+Shift+U")
         act(e, "Rename (focus title)", lambda: self.current and self.detail.focus_title(), "F2")
         act(e, "Move to trash", lambda: self.current and self.delete_item(self.current))
 
@@ -568,6 +570,8 @@ class MainWindow(QMainWindow):
             meta["project"] = self.vault.create_project(p.project) if p.new_project else p.project
         if p.deadline:
             meta["deadline"] = p.deadline
+        if p.urgent:
+            meta["urgent"] = True
         item = self.vault.create(Kind.TASK, p.title, **meta)
         self.refresh_views()
         self._reset_watches()
@@ -600,6 +604,18 @@ class MainWindow(QMainWindow):
     def _toggle_archive_current(self) -> None:
         if self.current is not None and self.current.kind is Kind.TASK:
             self.archive_tasks([self.current], not self.current.archived)
+
+    # ================================================================== urgent
+    def set_urgent(self, task: Item, urgent: bool) -> None:
+        if not self._alive(task) or task.urgent == urgent:
+            return
+        task.meta["urgent"] = True if urgent else None
+        self.vault.save(task)
+        self.refresh_views()
+
+    def _toggle_urgent_current(self) -> None:
+        if self.current is not None and self.current.kind is Kind.TASK:
+            self.set_urgent(self.current, not self.current.urgent)
 
     def archive_project(self, name: str, archived: bool) -> None:
         self.vault.set_project_archived(name, archived)
